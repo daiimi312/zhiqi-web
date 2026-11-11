@@ -10,7 +10,7 @@ import { aiConfigured, analyze, answer } from '@/lib/ai';
 import { parseFile } from '@/lib/parse';
 import { readWebPage } from '@/lib/web';
 import { calendar, draftTasks, splitChunks, normalizeDate } from '@/lib/core';
-import { newWorkspace, demoWorkspace } from '@/lib/demo';
+import { newWorkspace } from '@/lib/workspace';
 import type { NoticeDocument, Message } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -44,8 +44,9 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     if (resource === 'workspaces' && !id) {
       if (method === 'GET') return json(await listWorkspaces());
       if (method === 'POST') {
-        const body = z.object({ title: z.string().trim().min(1).max(120).optional(), demo: z.boolean().optional() }).parse(await request.json());
-        const workspace = body.demo ? demoWorkspace() : newWorkspace(body.title || '新的校园事项');
+        // 严格校验创建参数，旧版演示请求不能再写入虚构资料。
+        const body = z.object({ title: z.string().trim().min(1).max(120).optional() }).strict().parse(await request.json());
+        const workspace = newWorkspace(body.title || '新的校园事项');
         await saveWorkspace(workspace);
         await insertChunks(workspace.id, workspace.documents.flatMap(splitChunks));
         return json(workspace, 201);

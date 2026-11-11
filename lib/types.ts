@@ -5,7 +5,7 @@ export type Field = {
 };
 export type NoticeDocument = {
   id: string; name: string; mime: string; path: string; pages: string[];
-  createdAt: string; mode: 'text' | 'ocr' | 'vision' | 'demo' | 'web';
+  createdAt: string; mode: 'text' | 'ocr' | 'vision' | 'web';
   url?: string; fetchedAt?: string;
 };
 export type Task = {
@@ -18,7 +18,7 @@ export type Workspace = {
   id: string; title: string; category: string; createdAt: string; updatedAt: string;
   documents: NoticeDocument[]; fields: Field[]; tasks: Task[]; messages: Message[];
   analysisWarning?: string;
-  extractionMode: 'rules' | 'ai' | 'demo';
+  extractionMode: 'rules' | 'ai';
 };
 export type Chunk = { id: string; documentId: string; page: number; text: string; vector?: number[] };
 export type Status = { ai: boolean; vision: boolean; embeddings: boolean; auth: boolean; model: string; ocr: boolean; user?: { id: string; username: string; contactVerified?: boolean } | null; delivery?: { email: boolean; phone: boolean }; unverifiedRegistration?: boolean };

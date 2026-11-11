@@ -74,9 +74,6 @@ export default function Home() {
   useEffect(() => { run('正在打开工作台', load); }, []); // Initial load only.
   useEffect(() => { const refresh = () => { setSource(undefined); setWorkspaces([]); run('正在刷新登录状态', load); }; window.addEventListener('zhiqi-session-expired', refresh); return () => window.removeEventListener('zhiqi-session-expired', refresh); }, []);
 
-  async function demo() {
-    await run('正在准备演示资料', async () => { update(await api<Workspace>('workspaces', { method: 'POST', body: JSON.stringify({ demo: true }) })); setTab('overview'); });
-  }
   function openUpload(existing = false) { setAttach(existing); setName(''); setFile(undefined); setText(''); setUrl(''); setUploadMode('file'); setUpload(true); }
   async function importNotice(event: React.FormEvent) {
     event.preventDefault();
@@ -152,12 +149,12 @@ export default function Home() {
 
       <div className="content-grid"><div className="primary-column"><div className="area-heading"><h2>事项资料 <span>{workspaces.length.toString().padStart(2, '0')}</span></h2><label className="search-box"><Search size={14} /><input placeholder="查找事项" value={search} onChange={e => setSearch(e.target.value)} aria-label="查找事项" /></label></div>
         {workspaces.length > 0 && <div className="workspace-strip">{workspaces.filter(item => item.title.includes(search)).map(item => <button key={item.id} className={`workspace-chip ${item.id === activeId ? 'selected' : ''}`} onClick={() => { setActiveId(item.id); setSource(undefined); }}><FolderOpen size={14} /><span>{item.title}</span><small>{item.documents.length} 份通知</small></button>)}</div>}
-        {!current ? <section className="empty-workspace"><div className="empty-art"><div className="art-paper"><FileText size={35} /><i /><i /><i /></div><span className="art-check"><Check size={20} /></span><span className="art-spark"><Sparkles size={22} /></span></div><h2>先把通知交给知期</h2><p>一份竞赛通知、一张奖学金截图，<br />都可以成为清晰行动计划的起点。</p><button className="button primary" onClick={() => openUpload()}><UploadCloud size={17} />上传第一份通知</button><button className="text-button" onClick={demo} disabled={!!busy}>先体验一份演示通知<ArrowRight size={15} /></button><span className="file-hint">PDF · PNG · JPEG · 文本，单文件最大 20 MB</span></section>
+        {!current ? <section className="empty-workspace"><div className="empty-art"><div className="art-paper"><FileText size={35} /><i /><i /><i /></div><span className="art-check"><Check size={20} /></span><span className="art-spark"><Sparkles size={22} /></span></div><h2>还没有通知</h2><p>上传文件、粘贴正文或导入网页链接。</p><button className="button primary" onClick={() => openUpload()}><UploadCloud size={17} />导入第一份通知</button><span className="file-hint">PDF · PNG · JPEG · 文本，单文件最大 20 MB</span></section>
         : <section className="notice-panel"><div className="notice-heading"><div><div className="notice-meta"><span className="pill">{current.category}</span><span>{current.documents.length} 份关联通知</span></div><h2>{current.title}</h2><p>核对通知要求，生成待办。</p></div><div className="notice-heading-actions"><button className="button secondary small" onClick={generateTasks} disabled={!!busy}><CheckCheck size={15} />生成清单</button><button className="icon-button" aria-label="删除当前事项" onClick={() => { setError(''); setDeleteTarget(current); }}><Trash2 size={16} /></button></div></div>
           <div className="tabs" role="tablist">{tabs.map(item => <button key={item.id} role="tab" aria-selected={tab === item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.name}{item.id === 'tasks' && current.tasks.length > 0 && <span>{current.tasks.length}</span>}</button>)}</div>
 
           {tab === 'overview' && <div className="panel-body">{current.analysisWarning && <div className="analysis-warning" role="status"><AlertCircle size={16} /><p>{current.analysisWarning}</p></div>}{current.documents.length === 0 ? <div className="small-empty"><UploadCloud size={28} /><p>事项已创建，导入通知后即可整理要求。</p><button className="button secondary" onClick={() => openUpload(true)}>导入通知</button></div> : <>
-            <div className="extraction-note"><CheckCircle2 size={15} /><span>{current.extractionMode === 'ai' ? '已由模型整理' : current.extractionMode === 'demo' ? '演示数据 · 规则整理' : '已按规则整理'} · 请结合原文核对关键信息</span><button onClick={() => openUpload(true)}>补充通知<Plus size={13} /></button></div>
+            <div className="extraction-note"><CheckCircle2 size={15} /><span>{current.extractionMode === 'ai' ? '已由模型整理' : '已按规则整理'} · 请结合原文核对关键信息</span><button onClick={() => openUpload(true)}>补充通知<Plus size={13} /></button></div>
             {conflicts.length > 0 && <div className="conflict-box"><AlertCircle size={17} /><div><strong>发现同类时间节点存在差异</strong><p>请对照各份通知确认适用日期，所有来源均已保留。</p></div></div>}
             {fieldGroup('eligibility', '我是否符合条件', <ShieldCheck size={17} />)}
             {fieldGroup('material', '需要准备什么', <FileText size={17} />)}
@@ -175,17 +172,16 @@ export default function Home() {
               <div className="task-actions"><button className="button primary small" disabled={!!busy} onClick={() => run('正在确认清单', async () => update(await api<Workspace>(`workspaces/${current.id}/confirm-tasks`, { method: 'POST', body: '{}' })))}><CheckCheck size={15} />确认当前清单</button><a className={`button secondary small ${current.tasks.some(task => task.confirmed && task.date) ? '' : 'disabled'}`} href={`/api/workspaces/${current.id}/calendar`}><ArrowDownToLine size={15} />导出已确认日历</a></div><p className="subtle-note">仅导出已确认且带日期的任务。全天节点会按全天事件导入。</p>
             </>}</div>}
 
-          {tab === 'documents' && <div className="panel-body"><div className="task-toolbar"><div><h3>通知原文</h3><p>可关联同一事项的补充通知。</p></div><button className="button secondary small" onClick={() => openUpload(true)} disabled={!!busy}><Plus size={14} />关联通知</button></div>{docs.map(doc => <button className="document-row" key={doc.id} onClick={() => showSource({ documentId: doc.id, name: doc.name, page: 1, quote: '' })}><span className="document-icon"><FileText size={21} /></span><div><strong>{doc.name}</strong><p>{doc.pages.length} 页 · {doc.mode === 'web' ? '网页正文快照' : doc.mode === 'demo' ? '演示资料' : doc.mode === 'ocr' ? 'OCR 识别' : doc.mode === 'vision' ? '视觉模型识别' : '文字提取'}</p></div><ArrowUpRight size={16} /></button>)}{!docs.length && <div className="small-empty">导入通知后，原文件会保存在这里。</div>}</div>}
+          {tab === 'documents' && <div className="panel-body"><div className="task-toolbar"><div><h3>通知原文</h3><p>可关联同一事项的补充通知。</p></div><button className="button secondary small" onClick={() => openUpload(true)} disabled={!!busy}><Plus size={14} />关联通知</button></div>{docs.map(doc => <button className="document-row" key={doc.id} onClick={() => showSource({ documentId: doc.id, name: doc.name, page: 1, quote: '' })}><span className="document-icon"><FileText size={21} /></span><div><strong>{doc.name}</strong><p>{doc.pages.length} 页 · {doc.mode === 'web' ? '网页正文快照' : doc.mode === 'ocr' ? 'OCR 识别' : doc.mode === 'vision' ? '视觉模型识别' : '文字提取'}</p></div><ArrowUpRight size={16} /></button>)}{!docs.length && <div className="small-empty">导入通知后，原文件会保存在这里。</div>}</div>}
 
           {tab === 'chat' && <ChatPanel key={current.id} workspace={current} onWorkspace={update} onSource={showSource} />}
         </section>}
       </div>
 
       <aside className="right-column"><section className="timeline-card"><div className="section-heading"><h3><CalendarDays size={17} />重要时间</h3><span>当前事项</span></div>{pendingDates.length ? <div className="timeline">{pendingDates.map((field, index) => <button key={field.id} className="timeline-item" onClick={() => showSource(field.source)}><span className={`timeline-dot ${index === 0 ? 'first' : ''}`} /><div><time>{prettyDate(field.date || '')}</time><strong>{field.label}</strong><span>查看来源<ArrowUpRight size={11} /></span></div></button>)}</div> : <div className="timeline-empty"><CalendarDays size={28} /><p>导入通知后，<br />重要时间会出现在这里。</p></div>}<div className="timeline-footer"><Clock3 size={12} />日期精度以通知原文为准</div></section>
-        {tab !== 'chat' && <section className="ask-card"><div className="ask-orbit"><Sparkles size={23} /></div><h3>通知问答</h3><p>按原文回答，保留引用。</p><button onClick={() => { if (current) setTab('chat'); else demo(); }}>开始提问<ArrowRight size={16} /></button></section>}
+        {current && current.documents.length > 0 && tab !== 'chat' && <section className="ask-card"><div className="ask-orbit"><Sparkles size={23} /></div><h3>通知问答</h3><p>按原文回答，保留引用。</p><button onClick={() => setTab('chat')}>开始提问<ArrowRight size={16} /></button></section>}
 
       </aside></div>
-      <footer className="page-footer"><span>知期 ZHIQI</span><button onClick={demo} disabled={!!busy}>演示数据<ArrowUpRight size={12} /></button></footer>
       </main>
     </div>
 

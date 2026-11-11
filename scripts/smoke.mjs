@@ -16,10 +16,19 @@ if (config.auth) {
 }
 let id;
 try {
-  const created = await request('workspaces', 'POST', { demo: true });
+  // 验收沿用正式导入流程，不依赖产品中的预置资料。
+  assert.equal((await request('workspaces', 'POST', { demo: true })).status, 400);
+  const created = await request('workspaces', 'POST', { title: '接口验收事项' });
   assert.equal(created.status, 201);
   let workspace = await created.json();
   id = workspace.id;
+  assert.equal(workspace.documents.length, 0);
+  const initial = new FormData();
+  initial.set('name', '接口验收通知');
+  initial.set('text', '接口验收通知\n报名截止：2026年11月18日。\n材料要求：提交项目介绍文档和代码仓库链接。');
+  const imported = await request(`workspaces/${id}/documents`, 'POST', initial);
+  assert.equal(imported.status, 200, await imported.clone().text());
+  workspace = await imported.json();
   assert.equal(workspace.documents.length, 1);
   assert.ok(workspace.fields.every(field => workspace.documents[0].pages[field.source.page - 1].includes(field.source.quote)));
   workspace = await (await request(`workspaces/${id}/tasks`, 'POST', {})).json();
