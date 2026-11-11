@@ -87,3 +87,12 @@ test('unverifiable final citations are rejected rather than stored as trusted an
   });
   await assert.rejects(workflowAnswer('视频要求', chunks, documents, [], { fields, tasks: [] }), /引用/);
 });
+
+test('missing redundant citation arrays are recovered only from explicit valid inline references', async t => {
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    const request = JSON.parse(String(options.body));
+    return request.tools ? Response.json({ choices: [{ message: { tool_calls: [] } }] }) : Response.json({ choices: [{ message: { content: '{"answer":"视频材料见原文[1]。"}' } }] });
+  });
+  const result = await workflowAnswer('视频要求', chunks, documents, [], { fields, tasks: [] });
+  assert.equal(result.sources.length, 1); assert.equal(result.text, '视频材料见原文[1]。');
+});

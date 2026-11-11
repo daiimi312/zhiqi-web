@@ -98,7 +98,7 @@ export async function workflowAnswer(question: string, chunks: Chunk[], document
     { role: 'user', content: JSON.stringify({ question, currentTime: new Date().toISOString(), timezone: 'Asia/Shanghai', references: sources.map((source, i) => ({ number: i + 1, ...source })), tools: notes }) },
   ];
   let content = options.onEvent ? await streamedJson(finalMessages, text => options.onEvent?.({ type: 'delta', text }), options.signal) : await completion(finalMessages, true);
-  const schema = z.object({ answer: z.string().min(1).max(16000), citations: z.array(z.number().int().positive()) });
+  const schema = z.object({ answer: z.string().min(1).max(16000), citations: z.array(z.number().int().positive()).optional() });
   let parsed: z.infer<typeof schema>;
   try { parsed = schema.parse(JSON.parse(content)); }
   catch {
@@ -108,8 +108,10 @@ export async function workflowAnswer(question: string, chunks: Chunk[], document
     parsed = schema.parse(JSON.parse(content));
   }
   const inline = [...parsed.answer.matchAll(/\[(\d+)\]/g)].map(match => +match[1]);
-  if (parsed.citations.some(number => number > sources.length) || inline.some(number => !parsed.citations.includes(number)) || (!parsed.citations.length && !parsed.answer.includes('未找到'))) throw new Error('回答引用核对未通过，请重试');
-  const used = [...new Set(parsed.citations)].sort((a, b) => a - b);
+  // 若模型漏掉引用数组，只能从正文显式编号恢复；不得自行补来源，仍须校验范围。
+  const citations = parsed.citations ?? inline;
+  if (citations.some(number => number > sources.length || number < 1) || inline.some(number => !citations.includes(number)) || (!citations.length && !parsed.answer.includes('未找到'))) throw new Error('回答引用核对未通过，请重试');
+  const used = [...new Set(citations)].sort((a, b) => a - b);
   const text = parsed.answer.replace(/\[(\d+)\]/g, (_, value) => `[${used.indexOf(Number(value)) + 1}]`);
   emit({ id: 'generation', label: '依据原文生成回答', status: 'done', detail: '引用编号与保存的原文已核对' });
   return { text, sources: used.map(number => sources[number - 1]), mode: calls ? 'DeepSeek · 通知核对' : 'DeepSeek · 原文问答', steps, proposals };
