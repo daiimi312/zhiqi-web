@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile, readdir, stat, lstat, chown, chmod, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { dataDir, seal, unseal, contactHash } from '../lib/crypto.ts';
-import { hashPassword, normalizeContact } from '../lib/auth.ts';
+import { hashPassword, normalizeEmail } from '../lib/auth.ts';
 import { query, transaction, closeStore } from '../lib/store.ts';
 import { splitChunks } from '../lib/core.ts';
 import type { Workspace, Chunk } from '../lib/types.ts';
@@ -36,7 +36,7 @@ try {
     await restore(manifest); console.log('Legacy database and uploads restored from encrypted backup');
   } else {
     const username = process.env.LEGACY_OWNER_USERNAME || 'exampleuser';
-    const contact = normalizeContact(process.env.LEGACY_OWNER_CONTACT || 'exampleuser@example.com');
+    const contact = normalizeEmail(process.env.LEGACY_OWNER_CONTACT || 'exampleuser@example.com');
     const password = process.env.LEGACY_OWNER_PASSWORD || process.env.ACCESS_CODE;
     if (!password) throw new Error('请通过环境提供原工作空间访问码或迁移账号密码');
     const legacy = new DatabaseSync(database);

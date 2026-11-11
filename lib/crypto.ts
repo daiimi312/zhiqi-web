@@ -35,5 +35,5 @@ export function unseal(value: string) {
   return Buffer.concat([decipher.update(Buffer.from(body, 'base64')), decipher.final()]);
 }
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-// 联系方式用带密钥摘要查重，数据库无需保存可检索的明文邮箱或手机号。
+// 联系方式用带密钥摘要查重，数据库无需保存可检索的明文邮箱。
 export const contactHash = (value: string) => createHmac('sha256', key()).update(value).digest('hex');

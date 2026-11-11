@@ -21,4 +21,4 @@ export type Workspace = {
   extractionMode: 'rules' | 'ai';
 };
 export type Chunk = { id: string; documentId: string; page: number; text: string; vector?: number[] };
-export type Status = { ai: boolean; vision: boolean; embeddings: boolean; auth: boolean; model: string; ocr: boolean; user?: { id: string; username: string; contactVerified?: boolean } | null; delivery?: { email: boolean; phone: boolean }; unverifiedRegistration?: boolean };
+export type Status = { ai: boolean; vision: boolean; embeddings: boolean; auth: boolean; model: string; ocr: boolean; user?: { id: string; username: string; contactVerified?: boolean } | null; delivery?: { email: boolean }; unverifiedRegistration?: boolean };

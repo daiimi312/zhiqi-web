@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Eye, EyeOff, FileText, KeyRound, LoaderCircle, ShieldCheck } from 'lucide-react';
 
 type Mode = 'login' | 'register' | 'reset-password' | 'recover-username';
-type Props = { delivery: { email: boolean; phone: boolean }; allowUnverified: boolean; onAuthenticated: () => Promise<void> };
+type Props = { delivery: { email: boolean }; allowUnverified: boolean; onAuthenticated: () => Promise<void> };
 const titles: Record<Mode, string> = { login: '登录知期', register: '注册账号', 'reset-password': '重置密码', 'recover-username': '找回用户名' };
 
 async function auth(action: string, body: unknown) {
@@ -29,7 +29,7 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
   const [message, setMessage] = useState('');
   const [found, setFound] = useState('');
   const [countdown, setCountdown] = useState(0);
-  const ready = contact.includes('@') ? delivery.email : delivery.phone;
+  const ready = delivery.email;
   const recovery = mode === 'reset-password' || mode === 'recover-username';
   const needsCode = recovery || (mode === 'register' && (ready || !allowUnverified));
   useEffect(() => {
@@ -73,9 +73,9 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
         : <div className="segmented auth-tabs"><button type="button" aria-pressed={mode === 'login'} className={mode === 'login' ? 'selected' : ''} onClick={() => changeMode('login')} disabled={!!busy}>登录</button><button type="button" aria-pressed={mode === 'register'} className={mode === 'register' ? 'selected' : ''} onClick={() => changeMode('register')} disabled={!!busy}>注册</button></div>}
       <span className="brand-icon"><KeyRound size={23} /></span>
       <h1>{titles[mode]}</h1>
-      {mode === 'login' ? <label>用户名 / 邮箱 / 手机号<input autoComplete="username" value={identifier} onChange={e => setIdentifier(e.target.value)} required maxLength={254} disabled={!!busy} /></label> : <>
+      {mode === 'login' ? <label>用户名 / 邮箱<input autoComplete="username" value={identifier} onChange={e => setIdentifier(e.target.value)} required maxLength={254} disabled={!!busy} /></label> : <>
         {mode === 'register' && <label>用户名<input autoComplete="username" placeholder="3—40 位字母、数字或下划线" value={username} onChange={e => setUsername(e.target.value)} required pattern="[A-Za-z0-9_]{3,40}" minLength={3} maxLength={40} disabled={!!busy} /><small>用户名不区分大小写，不可重复。</small></label>}
-        <label>邮箱 / 手机号<input autoComplete="email" placeholder="注册时使用的邮箱或中国大陆手机号" value={contact} onChange={e => { setContact(e.target.value); setChallengeId(''); setCode(''); }} required maxLength={254} disabled={!!busy} /></label>
+        <label>邮箱<input type="email" inputMode="email" autoComplete="email" placeholder="输入邮箱地址" value={contact} onChange={e => { setContact(e.target.value); setChallengeId(''); setCode(''); }} required maxLength={254} disabled={!!busy} /></label>
         {!ready && contact && <p className="auth-hint">{recovery ? '验证码服务暂未开通。' : allowUnverified ? '联系方式尚未验证。' : '该验证码服务暂未开通，请稍后注册。'}</p>}
         {needsCode && <label>验证码<div className="auth-code-row"><input inputMode="numeric" autoComplete="one-time-code" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required pattern="[0-9]{6}" placeholder="6 位验证码" disabled={!!busy} /><button type="button" className="button secondary" onClick={sendCode} disabled={!!busy || !contact.trim() || !ready || countdown > 0}>{countdown ? `${countdown} 秒后重发` : '获取验证码'}</button></div></label>}
       </>}

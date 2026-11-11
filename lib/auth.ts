@@ -15,12 +15,10 @@ export class AuthError extends Error {
   status: number;
   constructor(message = '请先登录', status = 401) { super(message); this.status = status; }
 }
-export const normalizeContact = (value: string) => {
+export const normalizeEmail = (value: string) => {
   const text = value.trim().toLowerCase();
   if (z.email().safeParse(text).success && text.length <= 254) return text;
-  const phone = text.replace(/[\s-]/g, '').replace(/^\+86/, '');
-  if (/^1[3-9]\d{9}$/.test(phone)) return phone;
-  throw new AuthError('请输入有效邮箱或中国大陆手机号', 400);
+  throw new AuthError('请输入有效邮箱', 400);
 };
 export async function hashPassword(password: string) {
   // 密码只保存带随机盐的 scrypt 哈希，不保存可解密的密码密文。
@@ -60,19 +58,11 @@ export async function rateLimit(id: string, max: number, period: number) {
   const [row] = await query('SELECT count FROM rate_limits WHERE id=?', [key]);
   if (Number(row.count) > max) throw new AuthError('尝试次数较多，请稍后重试', 429);
 }
-export const deliveryConfigured = () => ({ email: Boolean(process.env.SMTP_URL && process.env.MAIL_FROM), phone: Boolean(process.env.SMS_WEBHOOK_URL && process.env.SMS_WEBHOOK_TOKEN) });
+export const deliveryConfigured = () => ({ email: Boolean(process.env.SMTP_URL && process.env.MAIL_FROM) });
 export const unverifiedRegistration = () => process.env.ALLOW_UNVERIFIED_REGISTRATION === '1';
-function channelReady(contact: string) { const config = deliveryConfigured(); return contact.includes('@') ? config.email : config.phone; }
 async function deliver(contact: string, text: string) {
-  if (contact.includes('@')) {
-    const transport = nodemailer.createTransport(process.env.SMTP_URL!, { from: process.env.MAIL_FROM });
-    await transport.sendMail({ to: contact, subject: '知期账号验证', text });
-  } else {
-    const url = new URL(process.env.SMS_WEBHOOK_URL!);
-    if (url.protocol !== 'https:') throw new Error('短信接口必须使用 HTTPS');
-    const response = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(15000), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.SMS_WEBHOOK_TOKEN}` }, body: JSON.stringify({ phone: contact, text }) });
-    if (!response.ok) throw new Error('短信发送失败');
-  }
+  const transport = nodemailer.createTransport(process.env.SMTP_URL!, { from: process.env.MAIL_FROM });
+  await transport.sendMail({ to: contact, subject: '知期账号验证', text });
 }
 async function createUser(username: string, contact: string, password: string, verified: boolean) {
   const id = randomUUID();
@@ -98,7 +88,8 @@ export async function handleAuth(request: Request, action: string) {
   if (action === 'login') {
     const { identifier, password } = z.object({ identifier: z.string().trim().min(1).max(254), password: z.string().min(1).max(128) }).parse(body);
     await rateLimit(`login:${identifier.toLowerCase()}`, 10, 300000);
-    let contact = ''; try { contact = normalizeContact(identifier); } catch { /* Username login. */ }
+    // 只有邮箱参与联系方式摘要匹配，其余输入仅作为用户名查询。
+    let contact = ''; try { contact = normalizeEmail(identifier); } catch { /* 用户名登录。 */ }
     const result = await transaction(async () => {
       const [user] = await query(`SELECT * FROM users WHERE username=? OR contact_hash=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`, [identifier.toLowerCase(), contactHash(contact)]);
       const valid = await verifyPassword(password, user ? String(user.password) : dummyHash);
@@ -123,8 +114,8 @@ export async function handleAuth(request: Request, action: string) {
   }
   if (action === 'code') {
     const input = z.object({ contact: z.string().max(254), purpose: z.enum(['register', 'recover']) }).parse(body);
-    const contact = normalizeContact(input.contact);
-    if (!channelReady(contact)) throw new AuthError('该验证码发送渠道尚未开通，请联系管理员', 503);
+    const contact = normalizeEmail(input.contact);
+    if (!deliveryConfigured().email) throw new AuthError('邮箱验证码服务尚未开通，请联系管理员', 503);
     await rateLimit(`send:${contact}`, 1, 60000);
     await query('DELETE FROM challenges WHERE expires<=?', [Date.now()]);
     const id = randomUUID(); const code = String(randomInt(100000, 1000000));
@@ -134,13 +125,13 @@ export async function handleAuth(request: Request, action: string) {
       try { await deliver(contact, `你的知期验证码为 ${code}，10 分钟内有效。请勿向他人透露。`); }
       catch { await query('DELETE FROM challenges WHERE id=?', [id]); throw new AuthError('验证码发送失败，请稍后重试', 502); }
     }
-    return reply({ challengeId: id, message: '如该联系方式可用于此操作，验证码将发送至邮箱或手机。' });
+    return reply({ challengeId: id, message: '如该邮箱可用于此操作，验证码将发送至邮箱。' });
   }
   const input = z.object({ challengeId: z.uuid().optional(), contact: z.string().max(254), code: z.string().regex(/^\d{6}$/).optional(), username: z.string().optional(), password: passwordSchema.optional() }).parse(body);
-  const contact = normalizeContact(input.contact);
+  const contact = normalizeEmail(input.contact);
   const hashed = action !== 'recover-username' ? await hashPassword(passwordSchema.parse(input.password)) : '';
   const username = action === 'register' ? usernameSchema.parse(input.username) : '';
-  if (action === 'register' && !channelReady(contact) && unverifiedRegistration()) {
+  if (action === 'register' && !deliveryConfigured().email && unverifiedRegistration()) {
     // 邮件暂未开通时允许基础注册，但不把联系方式标为已验证；找回流程仍必须验证。
     const user = await createUser(username, contact, hashed, false);
     return reply({ username: user.username }, await session(user.id, request));

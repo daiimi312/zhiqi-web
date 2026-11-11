@@ -49,7 +49,7 @@ export default function Home() {
     return () => { refreshVersion.current++; window.removeEventListener('zhiqi-session-expired', expired); window.removeEventListener('storage', changed); };
   }, []);
   if (!status) return <main className="login-page"><div className="small-empty"><BookOpen size={32} /><h2>正在打开知期</h2>{error ? <><p className="error-text">{error}</p><button className="button secondary" onClick={refreshSession}>重新连接</button></> : <LoaderCircle size={20} className="spin" />}</div></main>;
-  if (status.auth || !status.user) return <AuthPanel delivery={status.delivery || { email: false, phone: false }} allowUnverified={!!status.unverifiedRegistration} onAuthenticated={sessionChanged} />;
+  if (status.auth || !status.user) return <AuthPanel delivery={status.delivery || { email: false }} allowUnverified={!!status.unverifiedRegistration} onAuthenticated={sessionChanged} />;
   // 账号切换会卸载旧工作台；其迟到响应无法把上一用户资料写入新账号界面。
   return <WorkspaceHome key={status.user.id} status={status} onSessionChanged={sessionChanged} />;
 }

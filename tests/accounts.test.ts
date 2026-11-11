@@ -14,7 +14,7 @@ if (process.env.TEST_MYSQL_URL) {
   assert.ok(new URL(process.env.TEST_MYSQL_URL).pathname.endsWith('_test'), 'MySQL tests require a dedicated _test database');
   process.env.DATABASE_URL = process.env.TEST_MYSQL_URL;
 } else delete process.env.DATABASE_URL;
-const { handleAuth, currentUser, hashPassword, verifyPassword, AuthError } = await import('../lib/auth.ts');
+const { handleAuth, currentUser, hashPassword, verifyPassword, normalizeEmail, deliveryConfigured, AuthError } = await import('../lib/auth.ts');
 const { query, withOwner, saveWorkspace, listWorkspaces, getWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace, closeStore } = await import('../lib/store.ts');
 const { seal, unseal, digest } = await import('../lib/crypto.ts');
 
@@ -42,6 +42,16 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
   };
   let firstId = '', secondId = '', workspaceId = '';
   try {
+    await t.test('registration and account recovery accept email addresses only', async () => {
+      assert.equal(normalizeEmail('  Owner@Example.com  '), 'owner@example.com');
+      assert.deepEqual(Object.keys(deliveryConfigured()), ['email']);
+      for (const contact of ['13800138000', '+86 13800138000']) {
+        for (const action of ['code', 'register', 'recover-username', 'reset-password']) {
+          await assert.rejects(auth(action, { contact, purpose: 'register', username: 'phone_' + suffix, password }), (error: unknown) => error instanceof AuthError && error.status === 400 && error.message.includes('邮箱'));
+        }
+      }
+      assert.equal(outbox.length, 0, 'Invalid contacts must not trigger email delivery');
+    });
     await t.test('password hashes are salted; AES-GCM detects tampering', async () => {
       const first = await hashPassword(password), second = await hashPassword(password);
       assert.notEqual(first, second); assert.ok(!first.includes(password));
