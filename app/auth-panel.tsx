@@ -5,8 +5,8 @@ import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Eye, EyeOff, FileText, K
 
 type Mode = 'login' | 'register' | 'reset-password' | 'recover-username';
 type Props = { delivery: { email: boolean; phone: boolean }; allowUnverified: boolean; onAuthenticated: () => Promise<void> };
-const titles: Record<Mode, string> = { login: '欢迎回到知期', register: '拥有自己的工作空间', 'reset-password': '找回你的密码', 'recover-username': '找回你的用户名' };
-const descriptions: Record<Mode, string> = { login: '登录后，继续整理属于你的校园事项。', register: '保存通知、安排待办，每个人都有独立空间。', 'reset-password': '验证注册时填写的邮箱或手机号，设置新密码。', 'recover-username': '验证注册时填写的联系方式，找回用户名。' };
+const titles: Record<Mode, string> = { login: '登录知期', register: '注册账号', 'reset-password': '重置密码', 'recover-username': '找回用户名' };
+const descriptions: Record<Mode, string> = { login: '使用用户名、邮箱或手机号登录。', register: '创建独立的通知工作空间。', 'reset-password': '验证注册邮箱或手机号。', 'recover-username': '验证注册邮箱或手机号。' };
 async function auth(action: string, body: unknown) {
   const response = await fetch(`/api/auth/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const result = await response.json();
@@ -62,11 +62,11 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
   return <main className="login-page"><div className="login-shell">
     <section className="login-intro">
       <div className="brand"><span className="brand-icon"><BookOpen size={22} /></span><span>知期<small>ZHIQI</small></span></div>
-      <h2>每一份校园通知，<br />都有清楚的下一步。</h2>
-      <p>把时间、条件和材料整理在一起，<br />带着原文依据，从容安排校园生活。</p>
-      <div className="login-feature"><FileText size={17} />通知、原文与待办，一处收纳</div>
-      <div className="login-feature"><ShieldCheck size={17} />独立账号，个人资料加密保存</div>
-      <div className="login-feature"><CalendarDays size={17} />确认待办，加入个人日历</div>
+      <h2>校园通知，<br />一处整理。</h2>
+      <p>读通知，核对要求，安排待办。</p>
+      <div className="login-feature"><FileText size={17} />通知归档</div>
+      <div className="login-feature"><ShieldCheck size={17} />资料加密保存</div>
+      <div className="login-feature"><CalendarDays size={17} />日历导出</div>
     </section>
     <form className="login-card auth-card" onSubmit={submit}>
       {recovery ? <button type="button" className="auth-back" onClick={() => changeMode('login')} disabled={!!busy}><ArrowLeft size={14} />返回登录</button>
@@ -86,7 +86,6 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
       {found ? <button type="button" className="button primary" onClick={() => { setIdentifier(found); changeMode('login'); }}>返回登录<ArrowRight size={16} /></button>
         : <button className="button primary" disabled={!!busy || (needsCode && !ready)}>{busy ? <LoaderCircle size={15} className="spin" /> : null}{busy || (mode === 'login' ? '登录工作台' : mode === 'register' ? '创建账号' : mode === 'reset-password' ? '重置密码' : '找回用户名')}<ArrowRight size={16} /></button>}
       {mode === 'login' && <div className="auth-links"><button type="button" onClick={() => changeMode('reset-password')}>忘记密码</button><span>·</span><button type="button" onClick={() => changeMode('recover-username')}>忘记用户名</button></div>}
-      <small>原文、要求与行动，只在你的账号中保存。</small>
     </form>
   </div></main>;
 }

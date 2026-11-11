@@ -11,7 +11,7 @@ import { parseFile } from '@/lib/parse';
 import { readWebPage } from '@/lib/web';
 import { calendar, draftTasks, splitChunks, normalizeDate } from '@/lib/core';
 import { newWorkspace, demoWorkspace } from '@/lib/demo';
-import type { NoticeDocument } from '@/lib/types';
+import type { NoticeDocument, Message } from '@/lib/types';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -39,6 +39,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     if (resource === 'auth' && method === 'POST') return await handleAuth(request, id);
     const user = await currentUser(request);
     if (!user) throw new AuthError();
+    // 后续事项、文件、索引和问答均在该用户范围内读取。
     return await withOwner(user.id, async () => {
     if (resource === 'workspaces' && !id) {
       if (method === 'GET') return json(await listWorkspaces());
@@ -116,10 +117,50 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     }
     if (action === 'ask' && method === 'POST') {
       const { question } = z.object({ question: z.string().trim().min(2).max(1500) }).parse(await request.json());
-      const result = await answer(question, await getChunks(id), workspace.documents);
-      return json(await mutateWorkspace(id, current => {
+      const chunks = await getChunks(id);
+      const save = (result: Omit<Message, 'id' | 'role'>) => mutateWorkspace(id, current => {
         current.messages.push({ id: randomUUID(), role: 'user', text: question }, { id: randomUUID(), role: 'assistant', ...result });
         current.messages = current.messages.slice(-60);
+      });
+      if (new URL(request.url).searchParams.get('stream') === '1') {
+        // 取消生成会中断上游请求；只有引用校验通过的完整回答才写入数据库。
+        const abort = new AbortController();
+        request.signal.addEventListener('abort', () => abort.abort(), { once: true });
+        const encoder = new TextEncoder(); let closed = false;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const send = (event: unknown) => { if (!closed && !abort.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); };
+            void withOwner(user.id, async () => {
+              try {
+                const result = await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks, signal: abort.signal, onEvent: send });
+                abort.signal.throwIfAborted();
+                send({ type: 'result', workspace: await save(result) });
+              } catch (error) {
+                if (!abort.signal.aborted) send({ type: 'error', message: error instanceof Error && /[\u4e00-\u9fff]/.test(error.message) ? error.message : 'AI 工作流暂时无法完成，请稍后重试。' });
+              } finally { if (!closed) { closed = true; controller.close(); } }
+            });
+          },
+          cancel() { closed = true; abort.abort(); },
+        });
+        return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' } });
+      }
+      return json(await save(await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks })));
+    }
+    if (action === 'adopt-plan' && method === 'POST') {
+      // 客户端只提交消息 ID，不能上传任意任务；采用前重新检查要求是否已更新。
+      const { messageId } = z.object({ messageId: z.uuid() }).parse(await request.json());
+      return json(await mutateWorkspace(id, current => {
+        const message = current.messages.find(item => item.id === messageId && item.role === 'assistant');
+        if (!message?.proposals?.length) throw new Error('行动草稿不存在，请重新生成');
+        if (message.adopted) return;
+        const fresh = new Map(draftTasks(current.fields, []).map(task => [task.fieldId, task]));
+        for (const task of message.proposals) {
+          if (current.tasks.some(existing => existing.fieldId === task.fieldId)) continue;
+          const latest = fresh.get(task.fieldId);
+          if (!latest || latest.title !== task.title || latest.date !== task.date) throw new Error('通知要求已更新，请重新生成草稿后加入清单');
+          current.tasks.push({ ...task, confirmed: false });
+        }
+        message.adopted = true;
       }));
     }
     if (action === 'tasks' && method === 'POST') return json(await mutateWorkspace(id, current => { current.tasks.push(...draftTasks(current.fields, current.tasks)); }));

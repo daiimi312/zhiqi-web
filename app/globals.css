@@ -212,10 +212,6 @@ p {
   padding: 11px 12px;
   border-radius: 7px;
 }
-.recent-item.selected {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
 .recent-item span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -235,26 +231,6 @@ p {
 }
 .sidebar-bottom {
   margin-top: auto;
-}
-.sidebar-note {
-  border: 1px solid var(--line);
-  background: var(--secondary-wash);
-  border-radius: 12px;
-  padding: 18px 15px;
-  margin: 28px 0 22px;
-  color: var(--accent-text);
-}
-.sidebar-note strong {
-  display: block;
-  font-size: 12px;
-  margin: 13px 0 10px;
-  color: var(--ink-soft);
-  font-weight: 500;
-}
-.sidebar-note p {
-  line-height: 1.9;
-  color: var(--muted);
-  font-size: 12px;
 }
 .profile {
   border-top: 1px solid var(--line);
@@ -284,10 +260,6 @@ p {
   display: block;
   margin-top: 4px;
   font-size: 11px;
-  color: var(--muted);
-}
-.profile > svg {
-  margin-left: auto;
   color: var(--muted);
 }
 .main-shell {
@@ -433,7 +405,7 @@ p {
   border-radius: 12px;
   padding: 20px;
   background: white;
-  min-height: 132px;
+  min-height: 106px;
   box-shadow: 0 2px 4px #12395603;
 }
 .stat-icon {
@@ -443,7 +415,7 @@ p {
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  margin-bottom: 12px;
+  margin-bottom: 0;
   color: var(--muted);
 }
 .violet {
@@ -1037,26 +1009,6 @@ p {
   z-index: 1;
   border-color: #C4BFE8;
 }
-.trust-note {
-  display: flex;
-  gap: 9px;
-  padding: 22px 8px;
-  color: var(--accent);
-}
-.trust-note > svg {
-  flex-shrink: 0;
-}
-.trust-note strong {
-  font-size: 11px;
-  font-weight: 450;
-  color: var(--ink-soft);
-}
-.trust-note p {
-  font-size: 11px;
-  margin-top: 7px;
-  line-height: 1.9;
-  color: var(--ink-soft);
-}
 .page-footer {
   display: flex;
   align-items: center;
@@ -1477,9 +1429,6 @@ p {
   font-size: 20px;
   font-weight: 500;
 }
-.modal-header .eyebrow {
-  margin-bottom: 10px;
-}
 .modal label,
 .login-card label {
   display: block;
@@ -1881,9 +1830,6 @@ p {
   }
   .ask-card {
     margin-top: 0;
-  }
-  .trust-note {
-    display: none;
   }
   .today {
     display: none;
@@ -2328,3 +2274,27 @@ p {
 .profile .icon-button { width: 27px; height: 30px; padding: 4px; }
 .analysis-warning { display: flex; gap: 9px; align-items: flex-start; padding: 12px; border-radius: 8px; background: var(--rose-soft); color: var(--rose); margin-bottom: 16px; font-size: 12px; line-height: 1.8; }
 .analysis-warning > svg { flex-shrink: 0; margin-top: 3px; }
+
+/* Source-grounded AI workflow */
+.workflow-trace { border: 1px solid var(--line); background: var(--secondary-wash); border-radius: 8px; margin: 10px 0 13px; padding: 10px 12px; }
+.workflow-trace summary { cursor: pointer; display: flex; align-items: center; gap: 6px; color: var(--accent-text); font-size: 12px; }
+.workflow-trace ol { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 11px; }
+.workflow-trace li { display: flex; align-items: flex-start; gap: 7px; color: var(--ink-soft); font-size: 12px; }
+.workflow-trace li > svg { margin-top: 3px; flex-shrink: 0; color: var(--accent-text); }
+.workflow-trace li strong { font-size: 12px; font-weight: 500; }
+.workflow-trace li small { display: block; font-size: 11px; line-height: 1.7; margin-top: 3px; }
+.workflow-trace li.error > svg { color: var(--rose); }
+.action-proposals { border: 1px solid #C9E5F9; border-radius: 9px; background: var(--accent-soft); padding: 15px; margin-top: 15px; }
+.action-proposals h4 { display: flex; align-items: center; gap: 7px; color: var(--accent-text); font-size: 13px; }
+.message .action-proposals > p { font-size: 12px; line-height: 1.8; color: var(--muted); margin: 7px 0 12px; }
+.action-proposals ul { margin: 0 0 15px; padding: 0; list-style: none; display: grid; gap: 10px; }
+.action-proposals li { display: flex; align-items: flex-start; gap: 8px; }
+.action-proposals li > svg { color: var(--accent-text); flex-shrink: 0; margin-top: 4px; }
+.action-proposals li strong { display: block; font-size: 12px; font-weight: 450; line-height: 1.8; }
+.action-proposals li small { display: block; margin-top: 3px; font-size: 11px; }
+.message > div > small { display: flex; align-items: center; gap: 5px; }
+.message .stream-placeholder { color: var(--muted); font-size: 12px; }
+.streaming-answer::after { content: '▋'; color: var(--accent); padding-left: 3px; }
+.chat-error { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; padding: 10px 12px; color: var(--rose); background: var(--rose-soft); border-radius: 7px; margin: 12px 0; }
+.chat-error > svg { flex-shrink: 0; margin-top: 3px; }
+.chat-disclaimer { line-height: 1.8; }

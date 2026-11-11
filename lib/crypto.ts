@@ -6,6 +6,7 @@ export const dataDir = path.resolve(/* turbopackIgnore: true */ process.env.DATA
 mkdirSync(path.join(dataDir, 'uploads'), { recursive: true, mode: 0o700 });
 let cached: Buffer | undefined;
 function key() {
+  // 生产密钥只从环境读取；禁止随机换钥，避免已有资料无法解密。
   if (cached) return cached;
   const configured = process.env.DATA_ENCRYPTION_KEY;
   if (configured) {
@@ -20,6 +21,7 @@ function key() {
   return cached;
 }
 export function seal(data: Buffer | string) {
+  // 每次使用独立随机 IV；GCM 同时校验密文完整性。
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key(), iv);
   const encrypted = Buffer.concat([cipher.update(data), cipher.final()]);
@@ -33,4 +35,5 @@ export function unseal(value: string) {
   return Buffer.concat([decipher.update(Buffer.from(body, 'base64')), decipher.final()]);
 }
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+// 联系方式用带密钥摘要查重，数据库无需保存可检索的明文邮箱或手机号。
 export const contactHash = (value: string) => createHmac('sha256', key()).update(value).digest('hex');

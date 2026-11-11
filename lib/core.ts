@@ -1,3 +1,4 @@
+import { retrieve } from './retrieval.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Chunk, Field, NoticeDocument, Task } from './types.ts';
 
@@ -23,14 +24,19 @@ export function classifyDate(text: string) {
 }
 export function splitChunks(document: NoticeDocument): Chunk[] {
   return document.pages.flatMap((page, index) => {
-    const parts: string[] = [];
-    let text = '';
-    for (const line of page.split('\n')) {
-      if (text.length + line.length > 700 && text) { parts.push(text); text = ''; }
-      text += `${line}\n`;
+    const chunks: Chunk[] = [];
+    for (let start = 0; start < page.length;) {
+      let end = Math.min(start + 900, page.length);
+      if (end < page.length) {
+        const newline = page.lastIndexOf('\n', end);
+        if (newline > start + 450) end = newline + 1;
+      }
+      const text = page.slice(start, end).trim();
+      if (text) chunks.push({ id: `${document.id}-${index + 1}-${chunks.length}`, documentId: document.id, page: index + 1, text });
+      if (end === page.length) break;
+      start = Math.max(start + 1, end - 120);
     }
-    if (text.trim()) parts.push(text);
-    return parts.map((part, i) => ({ id: `${document.id}-${index + 1}-${i}`, documentId: document.id, page: index + 1, text: part.trim() }));
+    return chunks;
   });
 }
 export function extractRules(document: NoticeDocument): Field[] {
@@ -63,23 +69,7 @@ export function draftTasks(fields: Field[], existing: Task[]): Task[] {
     status: 'todo', source: field.source, fieldId: field.id, suggested: field.type !== 'date', confirmed: false,
   }));
 }
-export function rankChunks(question: string, chunks: Chunk[]) {
-  const clean = question.replace(/[\s，。？！、,.?!]/g, '').toLowerCase();
-  const tokens = new Set(Array.from({ length: Math.max(0, clean.length - 1) }, (_, i) => clean.slice(i, i + 2)));
-  const hints = [
-    [/资格|参加|参与|条件/, /对象|资格|全日制|在校|年级|同校|组队/],
-    [/时间|什么时候|几号|截止/, /截止|日期|报名|提交/],
-    [/材料|准备|缺什么/, /材料|文档|视频|仓库|PDF|README/],
-    [/视频/, /视频|分钟|MP4|1080/],
-  ] as const;
-  return chunks.map(chunk => {
-    let score = 0;
-    const text = chunk.text.toLowerCase();
-    for (const token of tokens) if (text.includes(token)) score += 1;
-    for (const [query, terms] of hints) if (query.test(question) && terms.test(text)) score += 3;
-    return { ...chunk, score };
-  }).filter(chunk => chunk.score > 0).sort((a, b) => b.score - a.score).slice(0, 6);
-}
+export function rankChunks(question: string, chunks: Chunk[]) { return retrieve(question, chunks); }
 export function calendar(tasks: Task[], title: string) {
   const escape = (value: string) => value.replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
   const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Zhiqi//Campus Notice//ZH', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH'];

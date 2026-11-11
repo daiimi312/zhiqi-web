@@ -75,7 +75,8 @@ async function download(url: URL, signal: AbortSignal) {
     const options: https.RequestOptions & { autoSelectFamily: boolean } = {
       method: 'GET', agent: false, signal, autoSelectFamily: false, family: target.family,
       lookup: (_host, _options, callback) => callback(null, target.address, target.family),
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Zhiqi/1.0; NoticeReader)', Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9', 'Accept-Encoding': 'gzip, deflate, br' },
+      // 公开正文接口返回 JSON，需明确声明 Accept，避免接口返回 406。
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Zhiqi/1.0; NoticeReader)', Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,text/plain;q=0.8,*/*;q=0.5', 'Accept-Encoding': 'gzip, deflate, br' },
     };
     const request = transport.request(url, options, async response => {
       try {

@@ -13,6 +13,8 @@
 - 博学谷公开赛道网页通过其公开正文接口读取；其他网页提取可公开访问的正文，保留快照和链接。每次连接校验公网地址并固定 DNS 结果，阻止内网读取。
 - DeepSeek Flash 结构化提取、带来源问答、可选向量检索。结构化请求关闭思考模式，遇到空结果或输出截断时重试。
 - AI 整理失败时保留通知，以明确标注的基础提取结果呈现，并说明失败原因。不存在索引的旧事项会从原文重建检索索引。
+- Function Calling 通知核对工作流：原文检索、日期核对、待办草稿；用户采用后才写入清单，重复采用不重复创建。
+- SSE 真实流式回答、公开处理步骤、停止生成；问答组件按需加载。
 - 待办生成、编辑、确认、完成状态与 ICS 导出；最近事项可直接删除，并有确认提示。
 
 ## 运行与配置
@@ -31,7 +33,7 @@ npm run dev
 
 默认模型接口为 `https://api.deepseek.com/v1`，模型标识为 `deepseek-flash`。该服务默认开启思考模式，应用的通知提取与普通问答显式关闭思考模式。`AI_VISION_MODEL` 可选；未配置时使用 Tesseract 识别图片。
 
-向量检索独立配置 `EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`、`EMBEDDING_API_KEY`，未配置时使用关键词检索。长文向量请求按批次提交。
+向量检索独立配置 `EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`、`EMBEDDING_API_KEY`，未配置时使用中文/英文 BM25 检索及模型查询改写。长文向量请求按批次提交。
 
 ## 邮箱和短信
 
@@ -90,3 +92,5 @@ node scripts/smoke.mjs
 ## 第三方组件
 
 Next.js、React、Lucide、Zod、mysql2、Nodemailer、Cheerio 与 ipaddr.js 提供相应应用接口；Poppler 和 Tesseract 负责 PDF 与 OCR。许可见各依赖发行包。
+
+评分对应和当前交付边界见 [评分验收](docs/评分验收.md)。

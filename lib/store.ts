@@ -8,6 +8,7 @@ export { dataDir };
 const globals = globalThis as unknown as { zhiqiPool?: Pool; zhiqiLocal?: DatabaseSync; zhiqiReady?: Promise<void> };
 const connection = new AsyncLocalStorage<PoolConnection>();
 const owner = new AsyncLocalStorage<string>();
+// 用户归属随异步请求传递；未设置归属时拒绝访问，不能退回公共工作空间。
 export const withOwner = <T>(id: string, fn: () => T) => owner.run(id, fn);
 function ownerId() { const id = owner.getStore(); if (!id) throw new Error('请先登录'); return id; }
 const useMysql = () => Boolean(process.env.DATABASE_URL);
@@ -44,6 +45,7 @@ let pending = Promise.resolve();
 export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
   await query('SELECT 1');
   if (useMysql()) {
+    // 事务中的所有查询复用同一连接，确保行锁和提交范围一致。
     const conn = await pool().getConnection();
     try { await conn.beginTransaction(); const result = await connection.run(conn, fn); await conn.commit(); return result; }
     catch(e) { await conn.rollback(); throw e; } finally { conn.release(); }

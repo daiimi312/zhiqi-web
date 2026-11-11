@@ -23,6 +23,7 @@ export const normalizeContact = (value: string) => {
   throw new AuthError('请输入有效邮箱或中国大陆手机号', 400);
 };
 export async function hashPassword(password: string) {
+  // 密码只保存带随机盐的 scrypt 哈希，不保存可解密的密码密文。
   passwordSchema.parse(password);
   const salt = randomBytes(16).toString('hex');
   const derived = await derive(password, salt);
@@ -44,6 +45,7 @@ export async function currentUser(request: Request) {
   return user ? { id: String(user.id), username: String(user.username), contactVerified: Boolean(user.contact_verified) } : null;
 }
 async function session(userId: string, request: Request) {
+  // 浏览器持有随机令牌，数据库仅保存摘要；令牌失效后无法继续访问资料。
   const token = randomBytes(32).toString('hex');
   await query('DELETE FROM sessions WHERE expires<=?', [Date.now()]);
   await query('INSERT INTO sessions (token,user_id,expires) VALUES (?,?,?)', [digest(token), userId, Date.now() + 604800000]);
@@ -139,6 +141,7 @@ export async function handleAuth(request: Request, action: string) {
   const hashed = action !== 'recover-username' ? await hashPassword(passwordSchema.parse(input.password)) : '';
   const username = action === 'register' ? usernameSchema.parse(input.username) : '';
   if (action === 'register' && !channelReady(contact) && unverifiedRegistration()) {
+    // 邮件暂未开通时允许基础注册，但不把联系方式标为已验证；找回流程仍必须验证。
     const user = await createUser(username, contact, hashed, false);
     return reply({ username: user.username }, await session(user.id, request));
   }
@@ -146,6 +149,7 @@ export async function handleAuth(request: Request, action: string) {
   await rateLimit(`verify:${input.challengeId}`, 5, 600000);
   const purpose = action === 'register' ? 'register' : 'recover';
   const result = await transaction(async () => {
+    // 锁定验证码并在同一事务中消费，防止并发请求重复使用同一验证码。
     const [challenge] = await query(`SELECT * FROM challenges WHERE id=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`, [input.challengeId!]);
     if (!challenge || String(challenge.contact_hash) !== contactHash(contact) || challenge.purpose !== purpose || Number(challenge.expires) <= Date.now() || !timingSafeEqual(Buffer.from(String(challenge.code_hash)), Buffer.from(contactHash(`${input.challengeId}:${input.code}`)))) throw new AuthError('验证码不正确或已过期', 400);
     await query('DELETE FROM challenges WHERE id=?', [input.challengeId!]);
