@@ -37,14 +37,17 @@ npm run dev
 
 ## 邮箱和短信
 
-域名发件地址预留为 `exampleuser@example.com`。该地址需要先在邮箱服务商开通并完成 DNS 验证，再配置：
+生产环境已接入阿里邮箱 `exampleuser@example.com`，使用 SSL SMTP 465 端口及独立客户端安全密码。域名 MX、SPF 已配置；仅发件账号获准使用三方客户端，并强制使用安全密码。配置格式如下，邮箱和密码中的特殊字符必须进行 URL 编码：
 
 ```dotenv
-SMTP_URL=smtps://账号:授权码@SMTP服务器:465
+SMTP_URL=smtps://URL编码后的邮箱:URL编码后的专用密码@smtp.qiye.aliyun.com:465
 MAIL_FROM=exampleuser@example.com
+ALLOW_UNVERIFIED_REGISTRATION=0
 ```
 
-真实发送接通前不返回或展示验证码，也不将联系方式标记为已验证。按用户决定，当前可通过 `ALLOW_UNVERIFIED_REGISTRATION=1` 开放用户名/密码注册，并保存未验证的联系方式。在线找回账号始终需要发送并校验验证码；发送服务未开通时界面明确说明暂不能在线找回。
+网站已要求新注册用户验证邮箱，支持通过邮箱验证码找回用户名和重置密码。生产验收已完成真实邮件收取、验证码校验、错误码拒绝、验证码防重放及用户名找回；`exampleuser` 账号的邮箱已验证。
+
+凭据只保存在服务器私有环境配置中，不写入源码、客户端或日志。迁移前已存在的未验证账号可通过邮箱找回流程证明邮箱所有权。`ALLOW_UNVERIFIED_REGISTRATION=1` 仅用于明确需要的本地调试，不用于当前生产部署。
 
 SMTP 开通后，对该邮箱渠道的新注册将要求验证码，不会因上述临时开关而跳过验证。验证码有效期 10 分钟，发送间隔 60 秒，每个挑战最多 5 次验证尝试。
 
