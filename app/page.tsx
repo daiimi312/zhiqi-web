@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowRight, ArrowUpRight, Bell, BookOpen, CalendarDays, Check, CheckCheck, CheckCircle2, ChevronDown, ChevronRight,
-  Circle, Clock3, FileText, FolderOpen, LayoutGrid, LoaderCircle, MessageCircle, MoreHorizontal, Plus, Search, Send, ShieldCheck, Sparkles,
-  UploadCloud, X, AlertCircle, Pencil, Trash2, PanelLeftClose } from 'lucide-react';
+import { ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Check, CheckCheck, CheckCircle2, ChevronRight,
+  Circle, Clock3, FileText, FolderOpen, LayoutGrid, LoaderCircle, MessageCircle, Plus, Search, Send, ShieldCheck, Sparkles,
+  UploadCloud, X, AlertCircle, Pencil, Trash2 } from 'lucide-react';
 import type { Field, Source, Status, Task, Workspace } from '@/lib/types';
 
 type Tab = 'overview' | 'tasks' | 'documents' | 'chat';
@@ -111,42 +111,63 @@ export default function Home() {
     const fields = current?.fields.filter(field => field.type === type) || [];
     if (!fields.length) return null;
     return <section className="field-group"><div className="section-label">{icon}<h3>{title}</h3><span>{fields.length} 项</span></div>
-      {fields.map(field => <article className="field-row" key={field.id}><div className="field-bullet" /><div className="field-body"><div className="field-title">{field.label}{field.confirmed && <span className="verified"><Check size={11} />已核对</span>}</div><p>{field.value}</p>{sourceButton(field.source)}</div><button className="icon-button edit-control" aria-label={`核对${field.label}`} onClick={() => setEditField({ ...field })}><Pencil size={14} /></button></article>)}
+      {fields.map((field, index) => <article className="field-row" key={field.id}><div className="field-bullet">{String(index + 1).padStart(2, '0')}</div><div className="field-body"><div className="field-title">{field.label}{field.confirmed && <span className="verified"><Check size={11} />已核对</span>}</div><p>{field.value}</p>{sourceButton(field.source)}</div><button className="icon-button edit-control" aria-label={`核对${field.label}`} onClick={() => setEditField({ ...field })}><Pencil size={14} /></button></article>)}
     </section>;
   }
 
-  if (status?.auth) return <main className="login-page"><form className="login-card" onSubmit={event => { event.preventDefault(); run('正在验证', async () => { await api('session', { method: 'POST', body: JSON.stringify({ code }) }); await load(); }); }}>
-    <div className="brand-icon"><BookOpen size={25} /></div><h1>欢迎回到知期</h1><p>输入工作空间访问码，继续整理你的校园事项。</p><label>工作空间访问码<input autoFocus type="password" autoComplete="current-password" value={code} onChange={e => setCode(e.target.value)} required /></label>{error && <p role="alert" className="error-text">{error}</p>}<button className="button primary" disabled={!!busy}>{busy || '进入工作台'}<ArrowRight size={16} /></button><small>有据可查，从容行动。</small>
-  </form></main>;
+  if (status?.auth) return (
+    <main className="login-page">
+      <div className="login-shell">
+        <section className="login-intro">
+          <div className="brand"><span className="brand-icon"><BookOpen size={22} /></span><span>知期<small>ZHIQI</small></span></div>
+          <h2>每一份校园通知，<br />都有清楚的下一步。</h2>
+          <p>把时间、条件和材料整理在一起，<br />带着原文依据，从容安排校园生活。</p>
+          <div className="login-feature"><FileText size={17} />上传通知，整理重要要求</div>
+          <div className="login-feature"><ShieldCheck size={17} />点击引用，随时核对原文</div>
+          <div className="login-feature"><CalendarDays size={17} />确认待办，加入个人日历</div>
+        </section>
+        <form className="login-card" onSubmit={event => { event.preventDefault(); run('正在验证', async () => { await api('session', { method: 'POST', body: JSON.stringify({ code }) }); await load(); }); }}>
+          <div className="brand-icon"><BookOpen size={25} /></div>
+          <h1>欢迎回到知期</h1>
+          <p>输入访问码，进入你的校园事项工作台。</p>
+          <label>工作空间访问码<input autoFocus type="password" autoComplete="current-password" value={code} onChange={e => setCode(e.target.value)} required /></label>
+          {error && <p role="alert" className="error-text">{error}</p>}
+          <button className="button primary" disabled={!!busy}>{busy || '进入工作台'}<ArrowRight size={16} /></button>
+          <small>原文、要求与行动，收纳在同一处。</small>
+        </form>
+      </div>
+    </main>
+  );
 
   return <div className="app-shell">
+    {mobileNav && <button className="nav-scrim" aria-label="关闭导航菜单" onClick={() => setMobileNav(false)} />}
     <aside className={`sidebar ${mobileNav ? 'is-open' : ''}`}>
       <a href="/" className="brand"><span className="brand-icon"><BookOpen size={22} /></span><span>知期<small>ZHIQI</small></span></a>
       <div className="workspace-label">个人工作空间 <span>PERSONAL</span></div>
-      <nav aria-label="主导航"><button className={tab !== 'tasks' ? 'nav-item active' : 'nav-item'} onClick={() => { setTab('overview'); setMobileNav(false); }}><LayoutGrid size={17} />我的工作台<span className="nav-dot" /></button>
+      <nav aria-label="主导航"><button className={tab === 'overview' || tab === 'chat' ? 'nav-item active' : 'nav-item'} onClick={() => { setTab('overview'); setMobileNav(false); }}><LayoutGrid size={17} />我的工作台<span className="nav-dot" /></button>
         <button className={tab === 'tasks' ? 'nav-item active' : 'nav-item'} onClick={() => { setTab('tasks'); setMobileNav(false); }}><CheckCheck size={17} />行动清单<span className="nav-count">{totalTasks.length}</span></button>
-        <button className="nav-item" onClick={() => { setTab('documents'); setMobileNav(false); }}><FolderOpen size={17} />通知资料</button></nav>
+        <button className={tab === 'documents' ? 'nav-item active' : 'nav-item'} onClick={() => { setTab('documents'); setMobileNav(false); }}><FolderOpen size={17} />通知资料</button></nav>
       <div className="sidebar-section">最近事项<button aria-label="新建事项" onClick={() => openUpload()}><Plus size={16} /></button></div>
       <div className="recent-list">{workspaces.slice(0, 8).map(item => <button key={item.id} className={`recent-item ${item.id === activeId ? 'selected' : ''}`} onClick={() => { setActiveId(item.id); setSource(undefined); setTab('overview'); setMobileNav(false); }}><span className="mini-square" /><span>{item.title}</span></button>)}{!workspaces.length && <span className="sidebar-muted">你的下一个计划，从这里开始</span>}</div>
       <div className="sidebar-bottom"><div className="sidebar-note"><Sparkles size={19} /><strong>把通知，变成下一步。</strong><p>读懂要求，保留依据，<br />让每个重要日子都有准备。</p></div><div className="profile"><span className="avatar">黛</span><div><strong>项目组的工作空间</strong><small>校园通知行动助手</small></div><ShieldCheck size={16} /></div></div>
     </aside>
 
     <div className="main-shell"><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="展开菜单" onClick={() => setMobileNav(!mobileNav)}><LayoutGrid size={18} /></button><span>工作空间</span><ChevronRight size={13} /><strong>我的工作台</strong></div><div className="topbar-right"><span className="today">{today()}</span><span className="connection"><i />{status?.ai ? 'DeepSeek 已就绪' : '基础整理模式'}</span></div></header>
-      <main className="main-content"><section className="greeting"><div><div className="eyebrow">YOUR CAMPUS, IN ORDER</div><h1>重要的事，心里有期<span>。</span></h1><p>把零散的校园通知，整理成有据可查的行动计划。</p></div><button className="button primary" onClick={() => openUpload()} disabled={!!busy}><Plus size={17} />导入通知</button></section>
+      <main className="main-content"><section className="greeting"><div><div className="eyebrow">个人工作空间 / MY CAMPUS</div><h1>我的校园事项</h1><p>整理通知、核对要求，安排好接下来的每一步。</p></div><button className="button primary" onClick={() => openUpload()} disabled={!!busy}><Plus size={17} />导入通知</button></section>
 
-      <section className="stats" aria-label="事项统计"><div className="stat-card"><span className="stat-icon green"><FolderOpen size={20} /></span><div><span>正在关注</span><strong>{workspaces.length}<small>个事项</small></strong></div><span className="stat-detail">每份通知，有序归档</span></div>
+      <section className="stats" aria-label="事项统计"><div className="stat-card"><span className="stat-icon violet"><FolderOpen size={20} /></span><div><span>正在关注</span><strong>{workspaces.length}<small>个事项</small></strong></div><span className="stat-detail">每份通知，有序归档</span></div>
         <div className="stat-card"><span className="stat-icon amber"><Clock3 size={20} /></span><div><span>待办行动</span><strong>{totalTasks.length}<small>项待完成</small></strong></div><span className="stat-detail">确认之后，按步推进</span></div>
         <div className="stat-card"><span className="stat-icon blue"><ShieldCheck size={20} /></span><div><span>原文依据</span><strong>{workspaces.reduce((sum, item) => sum + item.documents.length, 0)}<small>份已归档</small></strong></div><span className="stat-detail">每条要求，都能回溯</span></div></section>
 
-      {!status?.ai && <div className="mode-banner"><Sparkles size={15} /><span>当前使用规则提取与原文检索。配置 DeepSeek API Key 后，可启用模型提取与归纳问答。</span><button onClick={() => { setNotice('请在服务器 /opt/example-app/.env.local 中设置 AI_API_KEY，保存后重启 zhiqi 服务。'); }}>查看配置说明<ArrowUpRight size={12} /></button></div>}
+      {!status?.ai && <div className="mode-banner"><Sparkles size={15} /><span>当前提供基础整理与原文检索，配置 DeepSeek 后可启用 AI 分析。</span><button onClick={() => { setNotice('请在服务器 /opt/example-app/.env.local 中设置 AI_API_KEY，保存后重启 zhiqi 服务。'); }}>查看配置说明<ArrowUpRight size={12} /></button></div>}
       {error && <div role="alert" className="alert error"><AlertCircle size={16} /><span>{error}</span><button aria-label="关闭错误" onClick={() => setError('')}><X size={16} /></button></div>}
       {notice && <div role="status" className="alert success"><CheckCircle2 size={16} /><span>{notice}</span><button aria-label="关闭提示" onClick={() => setNotice('')}><X size={16} /></button></div>}
       {busy && <div role="status" className="busy-bar"><LoaderCircle className="spin" size={16} />{busy}</div>}
 
-      <div className="content-grid"><div className="primary-column"><div className="area-heading"><h2>我的事项 <span>{workspaces.length.toString().padStart(2, '0')}</span></h2><label className="search-box"><Search size={14} /><input placeholder="查找事项" value={search} onChange={e => setSearch(e.target.value)} aria-label="查找事项" /></label></div>
-        {workspaces.length > 0 && <div className="workspace-strip">{workspaces.filter(item => item.title.includes(search)).map(item => <button key={item.id} className={`workspace-chip ${item.id === activeId ? 'selected' : ''}`} onClick={() => { setActiveId(item.id); setSource(undefined); }}><FolderOpen size={14} /><span>{item.title}</span></button>)}</div>}
+      <div className="content-grid"><div className="primary-column"><div className="area-heading"><h2>事项资料 <span>{workspaces.length.toString().padStart(2, '0')}</span></h2><label className="search-box"><Search size={14} /><input placeholder="查找事项" value={search} onChange={e => setSearch(e.target.value)} aria-label="查找事项" /></label></div>
+        {workspaces.length > 0 && <div className="workspace-strip">{workspaces.filter(item => item.title.includes(search)).map(item => <button key={item.id} className={`workspace-chip ${item.id === activeId ? 'selected' : ''}`} onClick={() => { setActiveId(item.id); setSource(undefined); }}><FolderOpen size={14} /><span>{item.title}</span><small>{item.documents.length} 份通知</small></button>)}</div>}
         {!current ? <section className="empty-workspace"><div className="empty-art"><div className="art-paper"><FileText size={35} /><i /><i /><i /></div><span className="art-check"><Check size={20} /></span><span className="art-spark"><Sparkles size={22} /></span></div><h2>先把通知交给知期</h2><p>一份竞赛通知、一张奖学金截图，<br />都可以成为清晰行动计划的起点。</p><button className="button primary" onClick={() => openUpload()}><UploadCloud size={17} />上传第一份通知</button><button className="text-button" onClick={demo} disabled={!!busy}>先体验一份演示通知<ArrowRight size={15} /></button><span className="file-hint">PDF · PNG · JPEG · 文本，单文件最大 20 MB</span></section>
-        : <section className="notice-panel"><div className="notice-heading"><div><div className="notice-meta"><span className="pill">{current.category}</span><span>{current.documents.length} 份关联通知</span></div><h2>{current.title}</h2><p>从要求到行动，每一步都有原文依据。</p></div><button className="icon-button" aria-label="删除当前事项" onClick={() => setConfirmDelete(true)}><Trash2 size={16} /></button></div>
+        : <section className="notice-panel"><div className="notice-heading"><div><div className="notice-meta"><span className="pill">{current.category}</span><span>{current.documents.length} 份关联通知</span></div><h2>{current.title}</h2><p>从要求到行动，每一步都有原文依据。</p></div><div className="notice-heading-actions"><button className="button secondary small" onClick={generateTasks} disabled={!!busy}><CheckCheck size={15} />生成清单</button><button className="icon-button" aria-label="删除当前事项" onClick={() => setConfirmDelete(true)}><Trash2 size={16} /></button></div></div>
           <div className="tabs" role="tablist">{tabs.map(item => <button key={item.id} role="tab" aria-selected={tab === item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.name}{item.id === 'tasks' && current.tasks.length > 0 && <span>{current.tasks.length}</span>}</button>)}</div>
 
           {tab === 'overview' && <div className="panel-body">{current.documents.length === 0 ? <div className="small-empty"><UploadCloud size={28} /><p>事项已创建，导入通知后即可整理要求。</p><button className="button secondary" onClick={() => openUpload(true)}>导入通知</button></div> : <>
@@ -177,7 +198,7 @@ export default function Home() {
         </section>}
       </div>
 
-      <aside className="right-column"><section className="timeline-card"><div className="section-heading"><h3><CalendarDays size={17} />时间有数</h3><span>当前事项</span></div>{pendingDates.length ? <div className="timeline">{pendingDates.map((field, index) => <button key={field.id} className="timeline-item" onClick={() => showSource(field.source)}><span className={`timeline-dot ${index === 0 ? 'first' : ''}`} /><div><time>{prettyDate(field.date || '')}</time><strong>{field.label}</strong><span>查看来源<ArrowUpRight size={11} /></span></div></button>)}</div> : <div className="timeline-empty"><CalendarDays size={28} /><p>导入通知后，<br />重要时间会出现在这里。</p></div>}<div className="timeline-footer"><Clock3 size={12} />日期精度以通知原文为准</div></section>
+      <aside className="right-column"><section className="timeline-card"><div className="section-heading"><h3><CalendarDays size={17} />重要时间</h3><span>当前事项</span></div>{pendingDates.length ? <div className="timeline">{pendingDates.map((field, index) => <button key={field.id} className="timeline-item" onClick={() => showSource(field.source)}><span className={`timeline-dot ${index === 0 ? 'first' : ''}`} /><div><time>{prettyDate(field.date || '')}</time><strong>{field.label}</strong><span>查看来源<ArrowUpRight size={11} /></span></div></button>)}</div> : <div className="timeline-empty"><CalendarDays size={28} /><p>导入通知后，<br />重要时间会出现在这里。</p></div>}<div className="timeline-footer"><Clock3 size={12} />日期精度以通知原文为准</div></section>
         <section className="ask-card"><div className="ask-orbit"><Sparkles size={23} /></div><h3>通知太长？<br />直接问知期。</h3><p>从报名条件到材料清单，<br />答案带着依据一起出现。</p><button onClick={() => { if (current) setTab('chat'); else demo(); }}>开始提问<ArrowRight size={16} /></button></section>
         <section className="trust-note"><ShieldCheck size={18} /><div><strong>看得到依据，才放心行动</strong><p>原文、提取结果和个人确认，<br />在同一个工作空间里保存。</p></div></section>
       </aside></div>
