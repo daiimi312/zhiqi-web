@@ -15,7 +15,7 @@ if (process.env.TEST_MYSQL_URL) {
   process.env.DATABASE_URL = process.env.TEST_MYSQL_URL;
 } else delete process.env.DATABASE_URL;
 const { handleAuth, currentUser, hashPassword, verifyPassword, AuthError } = await import('../lib/auth.ts');
-const { query, withOwner, saveWorkspace, getWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace, closeStore } = await import('../lib/store.ts');
+const { query, withOwner, saveWorkspace, listWorkspaces, getWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace, closeStore } = await import('../lib/store.ts');
 const { seal, unseal, digest } = await import('../lib/crypto.ts');
 
 test('accounts, verification, sessions, encrypted storage and per-user ownership', async t => {
@@ -87,6 +87,19 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       assert.equal((await withOwner(firstId, () => getWorkspace(workspaceId))).title, workspace.title);
       const stored = (await query('SELECT body FROM user_workspaces WHERE id=?', [workspaceId]))[0];
       assert.ok(!String(stored.body).includes('Private workspace marker'));
+      await assert.rejects(listWorkspaces(), /登录/);
+      // 交错执行两名用户的异步请求，验证连接池与异步上下文不会串号。
+      await Promise.all(Array.from({ length: 12 }, (_, index) => withOwner(index % 2 ? firstId : secondId, async () => {
+        await new Promise(resolve => setTimeout(resolve, index % 3));
+        const visible = await listWorkspaces();
+        if (index % 2) {
+          assert.ok(visible.some(item => item.id === workspaceId));
+          assert.equal((await getChunks(workspaceId))[0].text, 'Private chunk marker');
+        } else {
+          assert.ok(!visible.some(item => item.id === workspaceId));
+          await assert.rejects(getChunks(workspaceId), /不存在/);
+        }
+      })));
       await withOwner(firstId, () => deleteWorkspace(workspaceId));
       assert.equal((await query('SELECT body FROM user_chunks WHERE workspace_id=?', [workspaceId])).length, 0);
     });

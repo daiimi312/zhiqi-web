@@ -89,6 +89,8 @@ function cosine(a: number[], b: number[]) {
   return norm ? dot / norm : 0;
 }
 export async function answer(question: string, chunks: Chunk[], documents: NoticeDocument[], options?: AnswerOptions) {
+  // 在发送模型或向量服务前再次核对授权原文，拒绝混入其他事项的索引片段。
+  chunks = chunks.filter(chunk => documents.some(document => document.id === chunk.documentId && document.pages[chunk.page - 1]?.includes(chunk.text)));
   // Rebuild from saved sources if an older workspace has no index.
   if (!chunks.length && documents.length) chunks = documents.flatMap(splitChunks);
   if (/我.*(报名过|参加过|报过)|我的.*(报名记录|参赛记录)/.test(question)) return { text: '这里保存的是通知资料，尚无你的实际报名记录，无法确认你报名过哪些比赛。导入通知不代表已经报名，请到比赛平台核对报名状态。', sources: [], mode: '报名记录说明' };

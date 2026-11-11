@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { workflowAnswer, type WorkflowEvent } from '../lib/workflow.ts';
 import { extractRules, splitChunks } from '../lib/core.ts';
 import { eventData, partialAnswer } from '../lib/events.ts';
+import { answer } from '../lib/ai.ts';
 import type { NoticeDocument } from '../lib/types.ts';
 
 const documents: NoticeDocument[] = [
@@ -11,6 +12,29 @@ const documents: NoticeDocument[] = [
 ];
 const chunks = documents.flatMap(splitChunks), fields = documents.flatMap(extractRules);
 const call = (name: string, args: unknown, id: string) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+
+test('foreign document chunks never reach model requests or answer references', async t => {
+  const previous = process.env.AI_API_KEY;
+  process.env.AI_API_KEY = 'synthetic-test-key';
+  t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
+  const secret = 'FOREIGN_ACCOUNT_PRIVATE_MARKER';
+  const foreign = { id: 'foreign-chunk', documentId: 'foreign-doc', page: 1, text: `报名截止：2027年1月1日。${secret}` };
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    requests++;
+    assert.ok(!String(options.body).includes(secret), 'Foreign content must be filtered before model transmission');
+    return Response.json({ choices: [{ message: { content: '{"answer":"报名时间请核对原文[1]。","citations":[1]}' } }] });
+  });
+  const result = await answer('报名截止时间', [...chunks, foreign], documents);
+  assert.equal(requests, 1);
+  assert.ok(result.sources.every(source => documents.some(document => document.id === source.documentId)));
+  assert.ok(!JSON.stringify(result).includes(secret));
+});
+
+test('model tool arguments cannot select another account or workspace', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { tool_calls: [call('search_notices', { query: '报名', workspaceId: 'foreign-workspace', ownerId: 'foreign-user' }, 'bad-scope')] } }] }));
+  await assert.rejects(workflowAnswer('报名材料', chunks, documents, [], { fields, tasks: [] }), /unrecognized_keys|Unrecognized key/);
+});
 
 test('workflow uses real function-call messages, compares conflicts, grounds citations and only proposes tasks', async t => {
   let plans = 0; let compared = false;

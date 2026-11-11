@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Check, CheckCheck, CheckCircle2, ChevronRight,
   Circle, Clock3, FileText, FolderOpen, LayoutGrid, LoaderCircle, MessageCircle, Plus, Search, Send, ShieldCheck, Sparkles,
@@ -22,10 +22,42 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export default function Home() {
+  const [status, setStatus] = useState<Status>();
+  const [error, setError] = useState('');
+  const refreshVersion = useRef(0);
+  async function refreshSession() {
+    const version = ++refreshVersion.current;
+    try {
+      const config = await api<Status>('status');
+      if (version === refreshVersion.current) { setStatus(config); setError(''); }
+    } catch (reason) {
+      if (version === refreshVersion.current) { setStatus(undefined); setError(reason instanceof Error ? reason.message : '连接失败'); }
+    }
+  }
+  async function sessionChanged() {
+    setStatus(undefined);
+    // 同源标签页共享登录 Cookie；同步清除其他标签页的旧账号界面。
+    try { localStorage.setItem('zhiqi-session-change', `${Date.now()}-${Math.random()}`); } catch { /* 禁用存储时仍完成本页切换。 */ }
+    await refreshSession();
+  }
+  useEffect(() => {
+    const expired = () => { setStatus(undefined); void refreshSession(); };
+    const changed = (event: StorageEvent) => { if (event.key === 'zhiqi-session-change') expired(); };
+    void refreshSession();
+    window.addEventListener('zhiqi-session-expired', expired);
+    window.addEventListener('storage', changed);
+    return () => { refreshVersion.current++; window.removeEventListener('zhiqi-session-expired', expired); window.removeEventListener('storage', changed); };
+  }, []);
+  if (!status) return <main className="login-page"><div className="small-empty"><BookOpen size={32} /><h2>正在打开知期</h2>{error ? <><p className="error-text">{error}</p><button className="button secondary" onClick={refreshSession}>重新连接</button></> : <LoaderCircle size={20} className="spin" />}</div></main>;
+  if (status.auth || !status.user) return <AuthPanel delivery={status.delivery || { email: false, phone: false }} allowUnverified={!!status.unverifiedRegistration} onAuthenticated={sessionChanged} />;
+  // 账号切换会卸载旧工作台；其迟到响应无法把上一用户资料写入新账号界面。
+  return <WorkspaceHome key={status.user.id} status={status} onSessionChanged={sessionChanged} />;
+}
+
+function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSessionChanged: () => Promise<void> }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeId, setActiveId] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
-  const [status, setStatus] = useState<Status>();
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -64,15 +96,10 @@ export default function Home() {
     finally { setBusy(''); }
   }
   async function load() {
-    const config = await api<Status>('status');
-    setStatus(config);
-    if (!config.auth) {
-      const items = await api<Workspace[]>('workspaces');
-      setWorkspaces(items); setActiveId(previous => items.some(item => item.id === previous) ? previous : items[0]?.id || '');
-    } else { setWorkspaces([]); setActiveId(''); setSource(undefined); }
+    const items = await api<Workspace[]>('workspaces');
+    setWorkspaces(items); setActiveId(previous => items.some(item => item.id === previous) ? previous : items[0]?.id || '');
   }
   useEffect(() => { run('正在打开工作台', load); }, []); // Initial load only.
-  useEffect(() => { const refresh = () => { setSource(undefined); setWorkspaces([]); run('正在刷新登录状态', load); }; window.addEventListener('zhiqi-session-expired', refresh); return () => window.removeEventListener('zhiqi-session-expired', refresh); }, []);
 
   function openUpload(existing = false) { setAttach(existing); setName(''); setFile(undefined); setText(''); setUrl(''); setUploadMode('file'); setUpload(true); }
   async function importNotice(event: React.FormEvent) {
@@ -119,9 +146,6 @@ export default function Home() {
     </section>;
   }
 
-  if (!status) return <main className="login-page"><div className="small-empty"><BookOpen size={32} /><h2>正在打开知期</h2>{error ? <><p className="error-text">{error}</p><button className="button secondary" onClick={() => run('正在连接', load)}>重新连接</button></> : <LoaderCircle size={20} className="spin" />}</div></main>;
-  if (status.auth) return <AuthPanel delivery={status.delivery || { email: false, phone: false }} allowUnverified={!!status.unverifiedRegistration} onAuthenticated={load} />;
-
   return <div className="app-shell">
     {mobileNav && <button className="nav-scrim" aria-label="关闭导航菜单" onClick={() => setMobileNav(false)} />}
     <aside className={`sidebar ${mobileNav ? 'is-open' : ''}`}>
@@ -132,7 +156,7 @@ export default function Home() {
         <button className={tab === 'documents' ? 'nav-item active' : 'nav-item'} onClick={() => { setTab('documents'); setMobileNav(false); }}><FolderOpen size={17} />通知资料</button></nav>
       <div className="sidebar-section">最近事项<button aria-label="新建事项" onClick={() => openUpload()}><Plus size={16} /></button></div>
       <div className="recent-list">{workspaces.slice(0, 8).map(item => <div key={item.id} className={`recent-entry ${item.id === activeId ? 'selected' : ''}`}><button className="recent-item" onClick={() => { setActiveId(item.id); setSource(undefined); setTab('overview'); setMobileNav(false); }}><span className="mini-square" /><span>{item.title}</span></button><button className="recent-delete" aria-label={`删除事项${item.title}`} title="删除事项" disabled={!!busy} onClick={() => { setError(''); setDeleteTarget(item); }}><Trash2 size={14} /></button></div>)}{!workspaces.length && <span className="sidebar-muted">你的下一个计划，从这里开始</span>}</div>
-      <div className="sidebar-bottom"><div className="profile"><span className="avatar">{status.user?.username.slice(0, 1).toUpperCase()}</span><div><strong>{status.user?.username} 的工作空间</strong></div><button className="icon-button" aria-label="修改密码" title="修改密码" onClick={() => { setError(''); setCurrentPassword(''); setNewPassword(''); setPasswordDialog(true); }}><KeyRound size={15} /></button><button className="icon-button" aria-label="退出登录" title="退出登录" onClick={() => run('正在退出', async () => { await api('auth/logout', { method: 'POST', body: '{}' }); setWorkspaces([]); setSource(undefined); await load(); })}><LogOut size={15} /></button></div></div>
+      <div className="sidebar-bottom"><div className="profile"><span className="avatar">{status.user?.username.slice(0, 1).toUpperCase()}</span><div><strong>{status.user?.username} 的工作空间</strong></div><button className="icon-button" aria-label="修改密码" title="修改密码" onClick={() => { setError(''); setCurrentPassword(''); setNewPassword(''); setPasswordDialog(true); }}><KeyRound size={15} /></button><button className="icon-button" aria-label="退出登录" title="退出登录" onClick={() => run('正在退出', async () => { await api('auth/logout', { method: 'POST', body: '{}' }); setWorkspaces([]); setSource(undefined); await onSessionChanged(); })}><LogOut size={15} /></button></div></div>
     </aside>
 
     <div className="main-shell"><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="展开菜单" onClick={() => setMobileNav(!mobileNav)}><LayoutGrid size={18} /></button><span>工作空间</span><ChevronRight size={13} /><strong>我的工作台</strong></div><div className="topbar-right"><span className="today">{today()}</span><span className="connection"><i />{status?.ai ? 'DeepSeek 已就绪' : '基础整理模式'}</span></div></header>

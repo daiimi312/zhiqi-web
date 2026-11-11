@@ -82,7 +82,9 @@ export async function insertChunks(id: string, chunks: Chunk[]) {
 }
 export async function getChunks(id: string): Promise<Chunk[]> {
   await getWorkspace(id);
-  const [row] = await query('SELECT body FROM user_chunks WHERE workspace_id=?', [id]); return row ? decode<Chunk[]>(row.body) : [];
+  // 检索索引本身也带用户条件，不能只依赖上一步的事项权限检查。
+  const [row] = await query('SELECT user_chunks.body FROM user_chunks INNER JOIN user_workspaces ON user_chunks.workspace_id=user_workspaces.id WHERE user_chunks.workspace_id=? AND user_workspaces.owner_id=?', [id, ownerId()]);
+  return row ? decode<Chunk[]>(row.body) : [];
 }
 export async function deleteWorkspace(id: string) {
   await transaction(async () => { await getWorkspace(id, true); await query('DELETE FROM user_chunks WHERE workspace_id=?', [id]); await query('DELETE FROM user_workspaces WHERE id=? AND owner_id=?', [id, ownerId()]); });
