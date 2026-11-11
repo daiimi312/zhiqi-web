@@ -1,0 +1,61 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeDate, extractRules, draftTasks, calendar, rankChunks, splitChunks } from '../lib/core.ts';
+import type { NoticeDocument, Task } from '../lib/types.ts';
+
+const document: NoticeDocument = { id: 'doc-1', name: '通知.txt', mime: 'text/plain', path: '', createdAt: '', mode: 'text', pages: [
+  '参赛对象：本校全日制在校生。\n报名截止：2026年11月18日。\n作品提交截止：2026年11月18日18:00。\n视频材料：MP4格式，5—8分钟。',
+  '材料提交截止：11月20日。\n发布日期未说明年份，需核对。',
+] };
+
+test('dates preserve precision and reject unsupported or ambiguous dates', () => {
+  assert.equal(normalizeDate('截止：2026年11月18日'), '2026-11-18');
+  assert.equal(normalizeDate('截止：2026年11月18日18:00'), '2026-11-18T18:00:00+08:00');
+  assert.equal(normalizeDate('2026年2月29日'), undefined);
+  assert.equal(normalizeDate('2028年2月29日'), '2028-02-29');
+  assert.equal(normalizeDate('11月18日'), undefined);
+  assert.equal(normalizeDate('2026年11月18日25:00'), undefined);
+  assert.equal(normalizeDate('2026年11月18日至2026年11月20日'), undefined);
+});
+test('fields keep source pages, separate deadline types and preserve unknown years', () => {
+  const fields = extractRules(document);
+  const dates = fields.filter(field => field.type === 'date');
+  assert.equal(dates.length, 3);
+  assert.equal(dates[0].label, '报名截止');
+  assert.equal(dates[1].label, '材料提交截止');
+  assert.equal(dates[2].date, undefined);
+  assert.equal(dates[2].source.page, 2);
+  for (const field of fields) assert.ok(document.pages[field.source.page - 1].includes(field.source.quote));
+});
+test('generating tasks twice retains existing state and avoids duplicating known fields', () => {
+  const fields = extractRules(document);
+  const first = draftTasks(fields, []);
+  first[0].status = 'done';
+  assert.equal(draftTasks(fields, first).length, 0);
+  assert.equal(first[0].status, 'done');
+  assert.ok(first.every(task => !task.confirmed));
+});
+test('calendar exports only confirmed dates, converts China time and closes all-day ranges', () => {
+  const task: Task = { id: 'one', title: '报名\nBEGIN:VEVENT', status: 'todo', date: '2026-11-18', confirmed: true, suggested: false };
+  const timed = { ...task, id: 'two', date: '2026-11-18T18:00:00+08:00' };
+  const result = calendar([task, timed, { ...task, id: 'draft', confirmed: false }], '通知');
+  assert.ok(result.includes('DTSTART;VALUE=DATE:20261118\r\nDTEND;VALUE=DATE:20261119'));
+  assert.ok(result.includes('DTSTART:20261118T100000Z'));
+  assert.ok(result.includes('SUMMARY:报名\\nBEGIN:VEVENT'));
+  assert.equal((result.match(/\r\nBEGIN:VEVENT\r\n/g) || []).length, 2);
+  assert.ok(!result.includes('draft@zhiqi'));
+});
+test('calendar folds Chinese text within UTF-8 line limits and rejects invalid dates', () => {
+  const task: Task = { id: 'one', title: '这是中文任务标题'.repeat(20), status: 'todo', date: '2026-11-18', confirmed: true, suggested: false };
+  const result = calendar([task], '通知');
+  for (const line of result.split('\r\n')) assert.ok(Buffer.byteLength(line) <= 75);
+  assert.throws(() => calendar([{ ...task, date: '2026-02-30' }], '通知'));
+  assert.throws(() => calendar([{ ...task, date: '2026-11-18\r\nBEGIN:VEVENT' }], '通知'));
+});
+test('retrieval is grounded in stored chunks and returns no result for unrelated input', () => {
+  const chunks = splitChunks(document);
+  const results = rankChunks('视频有什么要求', chunks);
+  assert.ok(results.length > 0);
+  assert.ok(results[0].text.includes('MP4'));
+  assert.equal(rankChunks('宇宙飞船燃料', chunks).length, 0);
+});
