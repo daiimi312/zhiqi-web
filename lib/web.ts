@@ -1,0 +1,137 @@
+import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import { isIP } from 'node:net';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import { load } from 'cheerio';
+import ipaddr from 'ipaddr.js';
+
+const MAX_BYTES = 4 * 1024 * 1024;
+const MAX_TEXT = 80000;
+const unreadable = '未能读取有效网页正文。页面可能需要登录、验证码或动态加载，请改用粘贴正文或上传文件。';
+
+export function publicAddress(address: string) {
+  try {
+    const ip = ipaddr.process(address);
+    // Exclude mapped, local, private, reserved, multicast and transition ranges.
+    return ip.range() === 'unicast' && (ip.kind() === 'ipv4' || ip.match(ipaddr.parse('2000::'), 3));
+  } catch { return false; }
+}
+
+export function webpageUrl(input: string) {
+  if (input.length > 4096) throw new Error('网页链接过长');
+  let url: URL;
+  try { url = new URL(input.trim()); } catch { throw new Error('请输入完整的 http:// 或 https:// 网页链接'); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) {
+    throw new Error('仅支持不含账号密码、使用标准端口的 HTTP 或 HTTPS 网页链接');
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host) && !publicAddress(host)) throw new Error('仅支持公开网页，不支持本机或内网地址');
+  if (!isIP(host) && (!host.includes('.') || /\.(localhost|local|internal|test|invalid)$/i.test(host))) {
+    throw new Error('仅支持公开网页，不支持本机或内网地址');
+  }
+  url.hash = '';
+  return url;
+}
+
+export function extractWebText(html: string) {
+  const $ = load(html);
+  const title = $('title').first().text().trim().replace(/\s+/g, ' ').slice(0, 160);
+  $('script, style, noscript, template, svg, canvas, iframe, nav, header, footer, aside, form, button, [hidden], [aria-hidden="true"]').remove();
+  $('[style]').each((_, element) => {
+    if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test($(element).attr('style') || '')) $(element).remove();
+  });
+  let root = $('article, main, [role="main"], #js_content, .v_news_content, .TRS_Editor, #vsb_content, .wp_articlecontent, .article-content, .news-content, .notice-content')
+    .toArray().map(element => $(element)).filter(element => element.text().trim().length >= 80)
+    .sort((a, b) => b.text().length - a.text().length)[0];
+  root ||= $('body');
+  const linked = root.find('a').text().replace(/\s/g, '').length;
+  const total = root.text().replace(/\s/g, '').length;
+  if (total < 80 || linked > total * 0.6) throw new Error(unreadable);
+  root.find('br').replaceWith('\n');
+  root.find('p, div, section, article, h1, h2, h3, h4, h5, li, tr, ul, ol, table, blockquote').each((_, element) => {
+    $(element).prepend('\n').append('\n');
+  });
+  root.find('td, th').append('  ');
+  const text = root.text().replace(/\r/g, '').replace(/[^\S\n]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (text.length > MAX_TEXT) throw new Error('网页正文超过 8 万字，请粘贴需要整理的通知正文');
+  return { title, text };
+}
+
+async function download(url: URL, signal: AbortSignal) {
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = isIP(hostname) ? [{ address: hostname, family: isIP(hostname) }] : await Promise.race([
+    dns.lookup(hostname, { all: true }),
+    new Promise<never>((_, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('网页读取超时，请稍后重试或粘贴正文')), { once: true });
+    }),
+  ]);
+  signal.throwIfAborted();
+  if (!addresses.length || addresses.some(item => !publicAddress(item.address))) throw new Error('仅支持公开网页，不支持本机或内网地址');
+  const target = addresses.find(item => item.family === 4) || addresses[0];
+  // Pin the verified DNS result for the actual connection, including every redirect.
+  const transport = url.protocol === 'https:' ? https : http;
+  return new Promise<{ location?: string; body?: Buffer; type?: string }>((resolve, reject) => {
+    const options: https.RequestOptions & { autoSelectFamily: boolean } = {
+      method: 'GET', agent: false, signal, autoSelectFamily: false, family: target.family,
+      lookup: (_host, _options, callback) => callback(null, target.address, target.family),
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Zhiqi/1.0; NoticeReader)', Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9', 'Accept-Encoding': 'gzip, deflate, br' },
+    };
+    const request = transport.request(url, options, async response => {
+      try {
+        const status = response.statusCode || 0;
+        if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
+          response.destroy(); resolve({ location: response.headers.location }); return;
+        }
+        if (status < 200 || status >= 300) throw new Error(`网页返回 ${status}，请确认链接可以公开访问，或粘贴正文`);
+        const type = response.headers['content-type'] || '';
+        if (!/^(text\/(html|plain)|application\/xhtml\+xml)(;|$)/i.test(type)) throw new Error('该链接不是可读取的网页正文，PDF 或图片请下载后上传');
+        if (Number(response.headers['content-length']) > MAX_BYTES) throw new Error('网页文件超过 4 MB，请改用粘贴正文');
+        const encoding = response.headers['content-encoding'];
+        const decoder = encoding === 'gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : encoding === 'deflate' ? createInflate() : undefined;
+        if (encoding && encoding !== 'identity' && !decoder) throw new Error('网页编码不支持，请改用粘贴正文');
+        let received = 0;
+        response.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+          if (received > MAX_BYTES) response.destroy(new Error('网页文件超过 4 MB，请改用粘贴正文'));
+        });
+        if (decoder) response.on('error', error => decoder.destroy(error));
+        const stream = decoder ? response.pipe(decoder) : response;
+        const buffers: Buffer[] = []; let size = 0;
+        for await (const chunk of stream) {
+          size += chunk.length;
+          if (size > MAX_BYTES) throw new Error('网页文件超过 4 MB，请改用粘贴正文');
+          buffers.push(Buffer.from(chunk));
+        }
+        resolve({ body: Buffer.concat(buffers), type });
+      } catch (error) { response.destroy(); reject(error); }
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+export async function readWebPage(input: string) {
+  let url = webpageUrl(input);
+  const signal = AbortSignal.timeout(25000);
+  try {
+    for (let redirects = 0; redirects <= 4; redirects++) {
+      const result = await download(url, signal);
+      if (result.location) { url = webpageUrl(new URL(result.location, url).href); continue; }
+      const bytes = result.body!;
+      const hint = result.type + ' ' + bytes.subarray(0, 2048).toString('latin1');
+      const charset = hint.match(/charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i)?.[1] || 'utf-8';
+      let html: string;
+      try { html = new TextDecoder(charset).decode(bytes); } catch { throw new Error('网页字符编码无法识别，请改用粘贴正文'); }
+      const extracted = result.type?.startsWith('text/plain') ? { title: '', text: html.trim() } : extractWebText(html);
+      if (extracted.text.replace(/\s/g, '').length < 80) throw new Error(unreadable);
+      if (extracted.text.length > MAX_TEXT) throw new Error('网页正文超过 8 万字，请粘贴需要整理的通知正文');
+      return { ...extracted, url: url.href, fetchedAt: new Date().toISOString() };
+    }
+    throw new Error('网页跳转次数过多，请使用最终页面链接');
+  } catch (error) {
+    if (signal.aborted) throw new Error('网页读取超时，请稍后重试或粘贴正文');
+    if (error instanceof Error && /[\u4e00-\u9fff]/.test(error.message)) throw error;
+    throw new Error('无法连接该网页，请确认链接可公开访问，或改用粘贴正文');
+  }
+}

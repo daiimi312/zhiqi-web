@@ -7,6 +7,7 @@ import { authorized, requireAccess, sessionCookie } from '@/lib/auth';
 import { db, dataDir, listWorkspaces, getWorkspace, saveWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace } from '@/lib/store';
 import { aiConfigured, analyze, answer } from '@/lib/ai';
 import { parseFile } from '@/lib/parse';
+import { readWebPage } from '@/lib/web';
 import { calendar, draftTasks, splitChunks, normalizeDate } from '@/lib/core';
 import { newWorkspace, demoWorkspace } from '@/lib/demo';
 import type { NoticeDocument } from '@/lib/types';
@@ -73,8 +74,14 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       const form = await request.formData();
       const file = form.get('file');
       const pasted = form.get('text');
+      const url = form.get('url');
+      if (workspace.documents.length >= 5) throw new Error('每个事项最多关联 5 份通知');
       let buffer: Buffer; let name: string; let mime: string;
-      if (file instanceof File) {
+      let web: Awaited<ReturnType<typeof readWebPage>> | undefined;
+      if (typeof url === 'string' && url.trim()) {
+        web = await readWebPage(url);
+        buffer = Buffer.from(web.text); name = web.title || new URL(web.url).hostname; mime = 'text/plain';
+      } else if (file instanceof File) {
         if (file.size > 20 * 1024 * 1024 || file.size === 0) throw new Error('请选择 20 MB 以内的有效文件');
         buffer = Buffer.from(await file.arrayBuffer());
         name = path.basename(file.name).slice(0, 180);
@@ -97,7 +104,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       try {
         const parsed = await parseFile(filePath, mime);
         if (parsed.pages.join('').replace(/\s/g, '').length < 5) throw new Error('未识别到有效文字，请上传更清晰的文件');
-        const document: NoticeDocument = { id: hash, name, mime, path: path.basename(filePath), ...parsed, createdAt: new Date().toISOString() };
+        const document: NoticeDocument = { id: hash, name, mime, path: path.basename(filePath), ...parsed, createdAt: new Date().toISOString(),
+          ...(web ? { mode: 'web', url: web.url, fetchedAt: web.fetchedAt } : {}) };
         const analysis = await analyze(document);
         const updated = mutateWorkspace(id, current => {
           if (current.documents.length >= 5) throw new Error('每个事项最多关联 5 份通知');

@@ -5,7 +5,8 @@ export type Field = {
 };
 export type NoticeDocument = {
   id: string; name: string; mime: string; path: string; pages: string[];
-  createdAt: string; mode: 'text' | 'ocr' | 'vision' | 'demo';
+  createdAt: string; mode: 'text' | 'ocr' | 'vision' | 'demo' | 'web';
+  url?: string; fetchedAt?: string;
 };
 export type Task = {
   id: string; title: string; date: string; status: 'todo' | 'doing' | 'done';
