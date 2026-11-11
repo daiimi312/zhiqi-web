@@ -2298,3 +2298,33 @@ p {
     padding: 18px;
   }
 }
+
+/* Personal accounts */
+.auth-card .auth-tabs { margin: 0 0 22px; }
+.auth-card .auth-tabs button { margin: 0; width: auto; }
+.auth-card label small { display: block; color: var(--muted); font-size: 11px; margin-top: 5px; }
+.auth-card .brand-icon { margin-bottom: 20px; }
+.auth-card > p { margin-bottom: 22px; }
+.auth-card .auth-hint { font-size: 12px; line-height: 1.8; background: var(--accent-soft); padding: 10px 12px; border-radius: 7px; margin: 0 0 16px; color: var(--ink-soft); }
+.password-input { position: relative; margin-top: 7px; }
+.password-input input { padding-right: 42px; }
+.auth-card .password-input button { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 30px; height: 30px; margin: 0; display: grid; place-items: center; color: var(--muted); }
+.auth-code-row { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.auth-code-row input { min-width: 0; margin: 0; }
+.auth-card .auth-code-row button { width: auto; margin: 0; flex-shrink: 0; }
+.auth-card .auth-back { display: flex; width: auto; align-items: center; gap: 5px; padding: 0; margin: 0 0 24px; color: var(--accent-text); font-size: 12px; }
+.auth-card .auth-message { color: var(--accent-text); font-size: 12px; line-height: 1.8; margin: 0 0 15px; overflow-wrap: anywhere; }
+.auth-links { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 18px 0 0; color: var(--muted); }
+.auth-card .auth-links button { width: auto; margin: 0; padding: 0; color: var(--accent-text); font-size: 12px; }
+.recent-entry { display: flex; align-items: center; border-radius: 7px; }
+.recent-entry.selected { background: var(--accent-soft); }
+.recent-entry .recent-item { flex: 1; min-width: 0; }
+.recent-entry.selected .recent-item { color: var(--accent-text); }
+.recent-delete { display: grid; place-items: center; flex-shrink: 0; width: 30px; height: 32px; margin-right: 3px; border-radius: 6px; color: var(--muted); }
+.recent-delete:hover, .recent-delete:focus-visible { color: var(--rose); background: var(--rose-soft); }
+.profile { gap: 7px; }
+.profile > div { flex: 1; min-width: 0; }
+.profile strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile .icon-button { width: 27px; height: 30px; padding: 4px; }
+.analysis-warning { display: flex; gap: 9px; align-items: flex-start; padding: 12px; border-radius: 8px; background: var(--rose-soft); color: var(--rose); margin-bottom: 16px; font-size: 12px; line-height: 1.8; }
+.analysis-warning > svg { flex-shrink: 0; margin-top: 3px; }

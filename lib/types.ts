@@ -16,7 +16,8 @@ export type Message = { id: string; role: 'user' | 'assistant'; text: string; so
 export type Workspace = {
   id: string; title: string; category: string; createdAt: string; updatedAt: string;
   documents: NoticeDocument[]; fields: Field[]; tasks: Task[]; messages: Message[];
+  analysisWarning?: string;
   extractionMode: 'rules' | 'ai' | 'demo';
 };
 export type Chunk = { id: string; documentId: string; page: number; text: string; vector?: number[] };
-export type Status = { ai: boolean; vision: boolean; embeddings: boolean; auth: boolean; model: string; ocr: boolean };
+export type Status = { ai: boolean; vision: boolean; embeddings: boolean; auth: boolean; model: string; ocr: boolean; user?: { id: string; username: string; contactVerified?: boolean } | null; delivery?: { email: boolean; phone: boolean }; unverifiedRegistration?: boolean };

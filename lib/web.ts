@@ -8,7 +8,7 @@ import ipaddr from 'ipaddr.js';
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_TEXT = 80000;
-const unreadable = '未能读取有效网页正文。页面可能需要登录、验证码或动态加载，请改用粘贴正文或上传文件。';
+const unreadable = '未能读取有效网页正文。初始页面未提供足够正文，可能由脚本动态加载；这不代表页面需要登录。请粘贴正文或上传文件。';
 
 export function publicAddress(address: string) {
   try {
@@ -85,7 +85,7 @@ async function download(url: URL, signal: AbortSignal) {
         }
         if (status < 200 || status >= 300) throw new Error(`网页返回 ${status}，请确认链接可以公开访问，或粘贴正文`);
         const type = response.headers['content-type'] || '';
-        if (!/^(text\/(html|plain)|application\/xhtml\+xml)(;|$)/i.test(type)) throw new Error('该链接不是可读取的网页正文，PDF 或图片请下载后上传');
+        if (!/^(text\/(html|plain)|application\/(xhtml\+xml|json))(;|$)/i.test(type)) throw new Error('该链接不是可读取的网页正文，PDF 或图片请下载后上传');
         if (Number(response.headers['content-length']) > MAX_BYTES) throw new Error('网页文件超过 4 MB，请改用粘贴正文');
         const encoding = response.headers['content-encoding'];
         const decoder = encoding === 'gzip' ? createGunzip() : encoding === 'br' ? createBrotliDecompress() : encoding === 'deflate' ? createInflate() : undefined;
@@ -115,9 +115,24 @@ export async function readWebPage(input: string) {
   let url = webpageUrl(input);
   const signal = AbortSignal.timeout(25000);
   try {
+    // This public Nuxt page loads its notice from a read-only public JSON endpoint.
+    // Keep the adapter narrowly scoped; download still validates/pins DNS and bounds bytes.
+    if (['www.boxuegu.com', 'boxuegu.com'].includes(url.hostname) && /^\/matchTrack\/detail\/?$/.test(url.pathname)) {
+      const id = url.searchParams.get('id');
+      if (!id || !/^\d{1,12}$/.test(id)) throw new Error('比赛链接缺少有效赛道 ID');
+      const api = new URL('https://gateway.boxuegu.com/portal-marketing/competition/track/detail');
+      api.search = new URLSearchParams({ id, includeDetail: 'true' }).toString();
+      const result = await download(api, signal);
+      if (!result.body || result.location) throw new Error(unreadable);
+      const payload = JSON.parse(result.body.toString('utf8'));
+      if (payload.code !== 200 || typeof payload.data?.detailContent !== 'string') throw new Error('比赛平台未提供公开正文，请稍后重试');
+      const extracted = extractWebText(`<html><body><main>${payload.data.detailContent}</main></body></html>`);
+      return { ...extracted, title: String(payload.data.name || '比赛通知').slice(0,160), url: url.href, fetchedAt: new Date().toISOString() };
+    }
     for (let redirects = 0; redirects <= 4; redirects++) {
       const result = await download(url, signal);
       if (result.location) { url = webpageUrl(new URL(result.location, url).href); continue; }
+      if (/application\/json/i.test(result.type || '')) throw new Error('该链接返回数据接口，请使用通知详情网页链接');
       const bytes = result.body!;
       const hint = result.type + ' ' + bytes.subarray(0, 2048).toString('latin1');
       const charset = hint.match(/charset\s*=\s*["']?([a-zA-Z0-9_-]+)/i)?.[1] || 'utf-8';

@@ -8,16 +8,24 @@ export const aiConfigured = () => Boolean(process.env.AI_API_KEY);
 const modelName = () => process.env.AI_MODEL || 'deepseek-flash';
 export async function completion(messages: unknown[], json = false, model = modelName()) {
   const base = (process.env.AI_BASE_URL || 'https://api.deepseek.com/v1').replace(/\/$/, '');
-  const response = await fetch(`${base}/chat/completions`, {
-    method: 'POST', signal: AbortSignal.timeout(90000),
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.AI_API_KEY}` },
-    body: JSON.stringify({ model, messages, temperature: 0.15, max_tokens: 6000, ...(json ? { response_format: { type: 'json_object' } } : {}) }),
-  });
-  if (!response.ok) throw new Error(`模型服务返回 ${response.status}，请检查服务端模型配置与账户额度`);
-  const body = await response.json();
-  const content = body.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) throw new Error('模型返回内容为空，请重试');
-  return content;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await fetch(`${base}/chat/completions`, {
+      method: 'POST', signal: AbortSignal.timeout(90000),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.AI_API_KEY}` },
+      body: JSON.stringify({ model, messages, stream: false, thinking: { type: 'disabled' },
+        max_tokens: attempt ? 16384 : 8192, ...(json ? { response_format: { type: 'json_object' } } : {}) }),
+    });
+    if (!response.ok) throw new Error(`模型服务返回 ${response.status}，请检查服务端模型配置与账户额度`);
+    const body = await response.json();
+    const choice = body.choices?.[0];
+    const content = choice?.message?.content;
+    if (choice?.finish_reason === 'length' || typeof content !== 'string' || !content.trim()) {
+      if (!attempt) continue;
+      throw new Error(choice?.finish_reason === 'length' ? '模型输出达到长度上限，请缩小单次整理内容' : '模型未返回正文，请检查模型是否支持关闭思考模式');
+    }
+    return content;
+  }
+  throw new Error('模型未能完成回答');
 }
 
 export async function embed(texts: string[]): Promise<number[][]> {
@@ -40,7 +48,7 @@ const fieldSchema = z.object({ fields: z.array(z.object({
   value: z.string().max(600), page: z.number().int().positive(), quote: z.string().min(2).max(600),
 })).max(60) });
 
-export async function analyze(document: NoticeDocument): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules' }> {
+async function analyzeWithAI(document: NoticeDocument): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules' }> {
   const chunks = splitChunks(document);
   const vectors: number[][] = [];
   if (process.env.EMBEDDING_BASE_URL && process.env.EMBEDDING_API_KEY && process.env.EMBEDDING_MODEL) {
@@ -85,6 +93,14 @@ export async function analyze(document: NoticeDocument): Promise<{ fields: Field
   return { fields, chunks, mode: 'ai' };
 }
 
+export async function analyze(document: NoticeDocument): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules'; warning?: string }> {
+  try { return await analyzeWithAI(document); }
+  catch (error) {
+    return { fields: extractRules(document), chunks: splitChunks(document), mode: 'rules' as const,
+      warning: `AI 整理未完成，已保存通知并使用基础提取。${error instanceof Error && /[\u4e00-\u9fff]/.test(error.message) ? error.message : '请检查模型配置后重试。'}` };
+  }
+}
+
 function cosine(a: number[], b: number[]) {
   if (a.length !== b.length) return 0;
   const dot = a.reduce((sum, value, i) => sum + value * b[i], 0);
@@ -92,10 +108,13 @@ function cosine(a: number[], b: number[]) {
   return norm ? dot / norm : 0;
 }
 export async function answer(question: string, chunks: Chunk[], documents: NoticeDocument[]) {
+  // Rebuild from saved sources if an older workspace has no index.
+  if (!chunks.length && documents.length) chunks = documents.flatMap(splitChunks);
+  if (/我.*(报名过|参加过|报过)|我的.*(报名记录|参赛记录)/.test(question)) return { text: '这里保存的是通知资料，尚无你的实际报名记录，无法确认你报名过哪些比赛。导入通知不代表已经报名，请到比赛平台核对报名状态。', sources: [], mode: '报名记录说明' };
   let selected = rankChunks(question, chunks);
   const vectors = chunks.filter(chunk => chunk.vector);
   if (vectors.length) {
-    const [query] = await embed([question]);
+    const [query] = await embed([question]).catch(() => []);
     if (query) {
       const semantic = vectors.map(chunk => ({ ...chunk, score: cosine(query, chunk.vector!) }))
         .filter(chunk => chunk.score > 0.25).sort((a, b) => b.score - a.score).slice(0, 4);

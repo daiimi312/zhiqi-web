@@ -94,3 +94,14 @@ test('downloads decompress text and enforce type, size and redirect limits', asy
   await assert.rejects(readWebPage('https://school.example/'), /跳转次数过多/);
   assert.equal(calls.length, 5);
 });
+
+test('Boxuegu dynamic notice pages use the verified public content endpoint and retain the original source', async t => {
+  t.after(() => mock.restoreAll());
+  const calls = network([{ headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 200, data: { name: 'AI小程序挑战赛', detailContent: `<article>${notice}</article>` } }) }]);
+  const result = await readWebPage('https://www.boxuegu.com/matchTrack/detail/?id=10038');
+  assert.equal(calls[0].url.hostname, 'gateway.boxuegu.com');
+  assert.equal(calls[0].url.searchParams.get('id'), '10038');
+  assert.ok(result.text.includes(notice));
+  assert.equal(result.url, 'https://www.boxuegu.com/matchTrack/detail/?id=10038');
+  assert.equal(result.title, 'AI小程序挑战赛');
+});

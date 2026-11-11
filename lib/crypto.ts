@@ -1,0 +1,36 @@
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+export const dataDir = path.resolve(/* turbopackIgnore: true */ process.env.DATA_DIR || '.data');
+mkdirSync(path.join(dataDir, 'uploads'), { recursive: true, mode: 0o700 });
+let cached: Buffer | undefined;
+function key() {
+  if (cached) return cached;
+  const configured = process.env.DATA_ENCRYPTION_KEY;
+  if (configured) {
+    if (!/^[a-f\d]{64}$/i.test(configured)) throw new Error('DATA_ENCRYPTION_KEY 必须为 32 字节十六进制密钥');
+    return cached = Buffer.from(configured, 'hex');
+  }
+  if (process.env.NODE_ENV === 'production') throw new Error('请配置 DATA_ENCRYPTION_KEY');
+  const file = path.join(dataDir, '.encryption-key');
+  if (!existsSync(file)) { try { writeFileSync(file, randomBytes(32), { flag: 'wx', mode: 0o600 }); } catch (e) { if (!existsSync(file)) throw e; } }
+  cached = readFileSync(file);
+  if (cached.length !== 32) throw new Error('本地加密密钥无效');
+  return cached;
+}
+export function seal(data: Buffer | string) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key(), iv);
+  const encrypted = Buffer.concat([cipher.update(data), cipher.final()]);
+  return `v1.${iv.toString('base64')}.${cipher.getAuthTag().toString('base64')}.${encrypted.toString('base64')}`;
+}
+export function unseal(value: string) {
+  const [version, iv, tag, body] = value.split('.');
+  if (version !== 'v1') throw new Error('加密数据格式无效');
+  const decipher = createDecipheriv('aes-256-gcm', key(), Buffer.from(iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(tag, 'base64'));
+  return Buffer.concat([decipher.update(Buffer.from(body, 'base64')), decipher.final()]);
+}
+export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+export const contactHash = (value: string) => createHmac('sha256', key()).update(value).digest('hex');

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { extractionBatches } from '../lib/extraction.ts';
-import { analyze } from '../lib/ai.ts';
+import { analyze, answer, completion } from '../lib/ai.ts';
 import { extractRules } from '../lib/core.ts';
 import type { NoticeDocument } from '../lib/types.ts';
 
@@ -47,4 +47,38 @@ test('rule extraction also retains requirements after the first 60 results', () 
   const fields = extractRules(doc(Array.from({ length: 80 }, (_, i) => `材料要求：第${i + 1}页测试材料。`)));
   assert.equal(fields.length, 80);
   assert.equal(fields.at(-1)?.source.page, 80);
+});
+
+test('empty or truncated model output retries without exposing reasoning content', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    assert.equal(request.thinking.type, 'disabled');
+    calls++;
+    assert.equal(request.max_tokens, calls === 1 ? 8192 : 16384);
+    return Response.json({ choices: [{ finish_reason: calls === 1 ? 'length' : 'stop', message: { content: calls === 1 ? '' : '{"fields":[]}', reasoning_content: 'internal reasoning must never be used as the answer' } }] });
+  });
+  assert.equal(await completion([{ role: 'user', content: 'test' }], true), '{"fields":[]}');
+  assert.equal(calls, 2);
+});
+
+test('provider failures preserve grounded rule extraction with an explicit warning', async t => {
+  const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
+  t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 503 }));
+  const result = await analyze(doc(['报名截止：2026年12月31日。']));
+  assert.equal(result.mode, 'rules'); assert.ok(result.warning);
+  assert.ok(result.fields[0].source.quote.includes('2026年12月31日'));
+  assert.ok(result.chunks.length);
+});
+
+test('questions rebuild a missing index and do not invent personal registration history', async t => {
+  const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
+  const document = doc(['视频材料要求：MP4格式，三分钟。']);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify({ answer: '视频为三分钟 MP4。[1]', citations: [1] }) } }] }));
+  const result = await answer('视频有什么要求？', [], [document]);
+  assert.match(result.mode, /DeepSeek/); assert.equal(result.sources[0].page, 1);
+  const history = await answer('我报名过什么比赛', [], [document]);
+  assert.match(history.text, /尚无你的实际报名记录/); assert.equal(history.sources.length, 0);
 });

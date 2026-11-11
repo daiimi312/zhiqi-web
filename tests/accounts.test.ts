@@ -1,0 +1,125 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import nodemailer from 'nodemailer';
+import type { Workspace } from '../lib/types.ts';
+
+const directory = await mkdtemp(path.join(tmpdir(), 'zhiqi-accounts-test-'));
+process.env.DATA_DIR = directory;
+process.env.DATA_ENCRYPTION_KEY = randomBytes(32).toString('hex');
+if (process.env.TEST_MYSQL_URL) {
+  assert.ok(new URL(process.env.TEST_MYSQL_URL).pathname.endsWith('_test'), 'MySQL tests require a dedicated _test database');
+  process.env.DATABASE_URL = process.env.TEST_MYSQL_URL;
+} else delete process.env.DATABASE_URL;
+const { handleAuth, currentUser, hashPassword, verifyPassword, AuthError } = await import('../lib/auth.ts');
+const { query, withOwner, saveWorkspace, getWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace, closeStore } = await import('../lib/store.ts');
+const { seal, unseal, digest } = await import('../lib/crypto.ts');
+
+test('accounts, verification, sessions, encrypted storage and per-user ownership', async t => {
+  const suffix = randomBytes(4).toString('hex');
+  const email = `user-${suffix}@example.com`, otherEmail = `other-${suffix}@example.com`;
+  const username = `user_${suffix}`, otherName = `other_${suffix}`;
+  const password = 'Test-password-137!';
+  const outbox: { to: string; text: string }[] = [];
+  process.env.SMTP_URL = 'smtp://never-contacted.invalid'; process.env.MAIL_FROM = 'test@example.com';
+  process.env.ALLOW_UNVERIFIED_REGISTRATION = '1';
+  t.mock.method(nodemailer, 'createTransport', (() => ({ sendMail: async (mail: { to: string; text: string }) => { outbox.push(mail); } })) as unknown as typeof nodemailer.createTransport);
+  const auth = (action: string, body: unknown, cookie = '') => handleAuth(new Request(`http://localhost/api/auth/${action}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-real-ip': randomUUID(), Cookie: cookie }, body: JSON.stringify(body),
+  }), action);
+  const cookie = (response: Response) => response.headers.get('set-cookie')!.split(';')[0];
+  const code = async (contact: string, purpose: 'register' | 'recover') => {
+    await query('DELETE FROM rate_limits WHERE id=?', [digest(`send:${contact}`)]);
+    const response = await auth('code', { contact, purpose });
+    const data = await response.json();
+    const message = outbox.at(-1)!;
+    const value = message.text.match(/\d{6}/)![0];
+    assert.ok(!JSON.stringify(data).includes(value), 'Codes must never be returned to the client');
+    return { challengeId: data.challengeId as string, code: value, contact };
+  };
+  let firstId = '', secondId = '', workspaceId = '';
+  try {
+    await t.test('password hashes are salted; AES-GCM detects tampering', async () => {
+      const first = await hashPassword(password), second = await hashPassword(password);
+      assert.notEqual(first, second); assert.ok(!first.includes(password));
+      assert.equal(await verifyPassword(password, first), true);
+      assert.equal(await verifyPassword('incorrect', first), false);
+      const encrypted = seal('private-notice-data');
+      assert.ok(!encrypted.includes('private-notice-data'));
+      assert.equal(unseal(encrypted).toString(), 'private-notice-data');
+      const parts = encrypted.split('.'); parts[2] = Buffer.alloc(16).toString('base64');
+      assert.throws(() => unseal(parts.join('.')));
+    });
+    await t.test('configured registration requires a valid contact-bound single-use code', async () => {
+      await assert.rejects(auth('register', { username, contact: email, password }), /验证码/);
+      const challenge = await code(email, 'register');
+      await assert.rejects(auth('register', { ...challenge, contact: otherEmail, username, password }), /验证码/);
+      const registered = await auth('register', { ...challenge, username, password });
+      assert.match(registered.headers.get('set-cookie')!, /HttpOnly; SameSite=Strict/);
+      const user = await currentUser(new Request('http://localhost', { headers: { Cookie: cookie(registered) } }));
+      firstId = user!.id; assert.equal(user!.username, username); assert.equal(user!.contactVerified, true);
+      await assert.rejects(auth('register', { ...challenge, username: username + '_retry', password }), /验证码/);
+      const stored = (await query('SELECT * FROM users WHERE id=?', [firstId]))[0];
+      assert.ok(!String(stored.contact).includes(email));
+      assert.ok(!String(stored.password).includes(password));
+      const token = cookie(registered).split('=')[1];
+      assert.equal((await query('SELECT token FROM sessions WHERE token=?', [token])).length, 0);
+    });
+    await t.test('usernames are unique irrespective of case and temporary registration leaves contacts unverified', async () => {
+      delete process.env.SMTP_URL;
+      await assert.rejects(auth('register', { username: username.toUpperCase(), contact: otherEmail, password }), (e: unknown) => e instanceof AuthError && e.status === 409);
+      const registered = await auth('register', { username: otherName, contact: otherEmail, password });
+      const user = await currentUser(new Request('http://localhost', { headers: { Cookie: cookie(registered) } }));
+      secondId = user!.id; assert.equal(user!.contactVerified, false);
+      await assert.rejects(auth('code', { contact: otherEmail, purpose: 'recover' }), (e: unknown) => e instanceof AuthError && e.status === 503);
+      process.env.SMTP_URL = 'smtp://never-contacted.invalid';
+    });
+    await t.test('workspace access, edits, indexes and deletion are restricted to the owner', async () => {
+      workspaceId = randomUUID();
+      const workspace: Workspace = { id: workspaceId, title: 'Private workspace marker', category: 'test', createdAt: '', updatedAt: '', documents: [], fields: [], tasks: [], messages: [], extractionMode: 'rules' };
+      await withOwner(firstId, async () => { await saveWorkspace(workspace); await insertChunks(workspaceId, [{ id: 'chunk', documentId: 'doc', page: 1, text: 'Private chunk marker' }]); });
+      for (const action of [() => getWorkspace(workspaceId), () => getChunks(workspaceId), () => mutateWorkspace(workspaceId, w => { w.title = 'forbidden'; }), () => deleteWorkspace(workspaceId)]) {
+        await assert.rejects(withOwner<Promise<unknown>>(secondId, action), /不存在/);
+      }
+      assert.equal((await withOwner(firstId, () => getWorkspace(workspaceId))).title, workspace.title);
+      const stored = (await query('SELECT body FROM user_workspaces WHERE id=?', [workspaceId]))[0];
+      assert.ok(!String(stored.body).includes('Private workspace marker'));
+      await withOwner(firstId, () => deleteWorkspace(workspaceId));
+      assert.equal((await query('SELECT body FROM user_chunks WHERE workspace_id=?', [workspaceId])).length, 0);
+    });
+    await t.test('forgotten username requires proof and codes cannot be replayed or used for another purpose', async () => {
+      const registration = await code(email, 'register');
+      await assert.rejects(auth('recover-username', registration), /验证码/);
+      const challenge = await code(email, 'recover');
+      const result = await (await auth('recover-username', challenge)).json();
+      assert.equal(result.username, username);
+      await assert.rejects(auth('recover-username', challenge), /验证码/);
+    });
+    await t.test('password recovery rejects expired codes and revokes old sessions', async () => {
+      const old = await auth('login', { identifier: email, password });
+      const expired = await code(email, 'recover');
+      await query('UPDATE challenges SET expires=0 WHERE id=?', [expired.challengeId]);
+      await assert.rejects(auth('reset-password', { ...expired, password: password + 'new' }), /验证码/);
+      const proof = await code(email, 'recover');
+      await auth('reset-password', { ...proof, password: password + 'new' });
+      assert.equal(await currentUser(new Request('http://localhost', { headers: { Cookie: cookie(old) } })), null);
+      await assert.rejects(auth('login', { identifier: username, password }), /账号或密码/);
+      const updated = await auth('login', { identifier: username, password: password + 'new' });
+      assert.ok(await currentUser(new Request('http://localhost', { headers: { Cookie: cookie(updated) } })));
+      await auth('logout', {}, cookie(updated));
+      assert.equal(await currentUser(new Request('http://localhost', { headers: { Cookie: cookie(updated) } })), null);
+    });
+    await t.test('repeated incorrect codes are limited', async () => {
+      const proof = await code(email, 'recover');
+      for (let i = 0; i < 5; i++) await assert.rejects(auth('recover-username', { ...proof, code: '000000' }), /验证码/);
+      await assert.rejects(auth('recover-username', proof), (e: unknown) => e instanceof AuthError && e.status === 429);
+    });
+  } finally {
+    for (const id of [firstId, secondId].filter(Boolean)) { await query('DELETE FROM sessions WHERE user_id=?', [id]); await query('DELETE FROM users WHERE id=?', [id]); }
+    if (workspaceId) { await query('DELETE FROM user_chunks WHERE workspace_id=?', [workspaceId]); await query('DELETE FROM user_workspaces WHERE id=?', [workspaceId]); }
+    await closeStore(); await rm(directory, { recursive: true, force: true });
+  }
+});

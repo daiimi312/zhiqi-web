@@ -6,13 +6,13 @@ async function request(route, method = 'GET', body) {
   const response = await fetch(`${base}/api/${route}`, { method,
     headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) },
     body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body) });
-  if (route === 'session' && response.ok) cookie = response.headers.get('set-cookie')?.split(';')[0] || '';
+  if (route === 'auth/login' && response.ok) cookie = response.headers.get('set-cookie')?.split(';')[0] || '';
   return response;
 }
 const config = await (await request('status')).json();
 if (config.auth) {
-  assert.ok(process.env.ACCESS_CODE, 'Set ACCESS_CODE to run authenticated smoke tests');
-  assert.equal((await request('session', 'POST', { code: process.env.ACCESS_CODE })).status, 200);
+  assert.ok(process.env.TEST_USERNAME && process.env.TEST_PASSWORD, 'Set TEST_USERNAME and TEST_PASSWORD to run account smoke tests');
+  assert.equal((await request('auth/login', 'POST', { identifier: process.env.TEST_USERNAME, password: process.env.TEST_PASSWORD })).status, 200);
 }
 let id;
 try {
