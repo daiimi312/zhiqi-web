@@ -51,7 +51,7 @@ export function extractRules(document: NoticeDocument): Field[] {
         source: { documentId: document.id, name: document.name, page: index + 1, quote: line.slice(0, 600) }, confirmed: false });
     }
   });
-  return fields.slice(0, 60);
+  return fields;
 }
 export function draftTasks(fields: Field[], existing: Task[]): Task[] {
   const known = new Set(existing.map(task => task.fieldId));
