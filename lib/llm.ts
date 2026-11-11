@@ -6,7 +6,7 @@ export async function chatRequest(body: Record<string, unknown>, signal?: AbortS
   const response = await fetch(`${base}/chat/completions`, {
     method: 'POST', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.AI_API_KEY}` },
-    body: JSON.stringify({ model: modelName(), stream: false, thinking: { type: 'disabled' }, max_tokens: 8192, ...body }),
+    body: JSON.stringify({ model: modelName(), stream: false, thinking: { type: 'disabled' }, temperature: 0.15, max_tokens: 8192, ...body }),
   });
   if (!response.ok) throw new Error(`模型服务返回 ${response.status}，请检查服务端模型配置与账户额度`);
   return response;

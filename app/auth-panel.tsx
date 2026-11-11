@@ -6,7 +6,7 @@ import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Eye, EyeOff, FileText, K
 type Mode = 'login' | 'register' | 'reset-password' | 'recover-username';
 type Props = { delivery: { email: boolean; phone: boolean }; allowUnverified: boolean; onAuthenticated: () => Promise<void> };
 const titles: Record<Mode, string> = { login: '登录知期', register: '注册账号', 'reset-password': '重置密码', 'recover-username': '找回用户名' };
-const descriptions: Record<Mode, string> = { login: '使用用户名、邮箱或手机号登录。', register: '创建独立的通知工作空间。', 'reset-password': '验证注册邮箱或手机号。', 'recover-username': '验证注册邮箱或手机号。' };
+
 async function auth(action: string, body: unknown) {
   const response = await fetch(`/api/auth/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const result = await response.json();
@@ -72,11 +72,11 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
       {recovery ? <button type="button" className="auth-back" onClick={() => changeMode('login')} disabled={!!busy}><ArrowLeft size={14} />返回登录</button>
         : <div className="segmented auth-tabs"><button type="button" aria-pressed={mode === 'login'} className={mode === 'login' ? 'selected' : ''} onClick={() => changeMode('login')} disabled={!!busy}>登录</button><button type="button" aria-pressed={mode === 'register'} className={mode === 'register' ? 'selected' : ''} onClick={() => changeMode('register')} disabled={!!busy}>注册</button></div>}
       <span className="brand-icon"><KeyRound size={23} /></span>
-      <h1>{titles[mode]}</h1><p>{descriptions[mode]}</p>
+      <h1>{titles[mode]}</h1>
       {mode === 'login' ? <label>用户名 / 邮箱 / 手机号<input autoComplete="username" value={identifier} onChange={e => setIdentifier(e.target.value)} required maxLength={254} disabled={!!busy} /></label> : <>
         {mode === 'register' && <label>用户名<input autoComplete="username" placeholder="3—40 位字母、数字或下划线" value={username} onChange={e => setUsername(e.target.value)} required pattern="[A-Za-z0-9_]{3,40}" minLength={3} maxLength={40} disabled={!!busy} /><small>用户名不区分大小写，不可重复。</small></label>}
         <label>邮箱 / 手机号<input autoComplete="email" placeholder="注册时使用的邮箱或中国大陆手机号" value={contact} onChange={e => { setContact(e.target.value); setChallengeId(''); setCode(''); }} required maxLength={254} disabled={!!busy} /></label>
-        {!ready && contact && <p className="auth-hint">{recovery ? '该验证码服务暂未开通，目前无法在线找回账号。你仍可返回使用账号密码登录。' : allowUnverified ? '联系方式暂未验证，请确认填写正确。注册后可使用用户名和密码登录。' : '该验证码服务暂未开通，请稍后注册。'}</p>}
+        {!ready && contact && <p className="auth-hint">{recovery ? '验证码服务暂未开通。' : allowUnverified ? '联系方式尚未验证。' : '该验证码服务暂未开通，请稍后注册。'}</p>}
         {needsCode && <label>验证码<div className="auth-code-row"><input inputMode="numeric" autoComplete="one-time-code" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} required pattern="[0-9]{6}" placeholder="6 位验证码" disabled={!!busy} /><button type="button" className="button secondary" onClick={sendCode} disabled={!!busy || !contact.trim() || !ready || countdown > 0}>{countdown ? `${countdown} 秒后重发` : '获取验证码'}</button></div></label>}
       </>}
       {mode !== 'recover-username' && <label>{mode === 'reset-password' ? '新密码' : '密码'}<div className="password-input"><input type={visible ? 'text' : 'password'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={e => setPassword(e.target.value)} required minLength={mode === 'login' ? 1 : 10} maxLength={128} placeholder={mode === 'login' ? '输入密码' : '10—128 位密码'} disabled={!!busy} /><button type="button" aria-label={visible ? '隐藏密码' : '显示密码'} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={16} /> : <Eye size={16} />}</button></div></label>}

@@ -43,6 +43,20 @@ test('workflow rejects tools outside the allowlist before executing anything', a
   await assert.rejects(workflowAnswer('delete', chunks, documents, [], { fields, tasks: [] }));
 });
 
+test('sequential tool selection can complete date checks and task drafting in separate rounds', async t => {
+  let plans = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    const request = JSON.parse(String(options.body));
+    if (request.tools) {
+      const choices = [call('search_notices', { query: '报名截止与材料' }, 's'), call('compare_deadlines', {}, 'd'), call('draft_action_plan', {}, 'p')];
+      return Response.json({ choices: [{ message: { tool_calls: [choices[plans++]] } }] });
+    }
+    return Response.json({ choices: [{ message: { content: '{"answer":"请核对报名日期[1]，草稿待确认。","citations":[1]}' } }] });
+  });
+  const result = await workflowAnswer('核对日期并生成准备计划', chunks, documents, [], { fields, tasks: [] });
+  assert.equal(plans, 3); assert.ok(result.proposals?.length);
+});
+
 test('stream decoder preserves split UTF-8 and JSON escapes without exposing model reasoning', async t => {
   const encoder = new TextEncoder(); const text = '资料中的视频为 MP4。\n请核对。[1]';
   const json = JSON.stringify({ answer: text, citations: [1] });

@@ -104,7 +104,17 @@ export async function answer(question: string, chunks: Chunk[], documents: Notic
   }
   const sources: Source[] = selected.map(chunk => ({ documentId: chunk.documentId,
     name: documents.find(doc => doc.id === chunk.documentId)?.name || '通知原文', page: chunk.page, quote: chunk.text }));
-  if (options && aiConfigured() && chunks.length) return workflowAnswer(question, chunks, documents, selected, options);
+  if (options && aiConfigured() && chunks.length) {
+    try { return await workflowAnswer(question, chunks, documents, selected, options); }
+    catch (error) {
+      options.signal?.throwIfAborted();
+      // 只记录错误类别，避免把密钥、通知正文或用户资料写入日志。
+      console.error('AI workflow failed', error instanceof z.ZodError ? error.issues.map(issue => ({ code: issue.code, path: issue.path })) : error instanceof Error ? error.name : 'Unknown');
+      const grounded = sources.filter(source => documents.find(document => document.id === source.documentId)?.pages[source.page - 1]?.replace(/\s/g, '').includes(source.quote.replace(/\s/g, '')));
+      return { text: grounded.length ? `AI 回答未完成，以下为相关原文：\n\n${grounded.map((source, index) => `[${index + 1}] ${source.quote}`).join('\n\n')}` : '资料中未找到相关说明，请补充通知后重试。',
+        sources: grounded, mode: '原文摘录', steps: [{ id: 'fallback', label: '已回退到原文', status: 'error' as const, detail: 'AI 输出未通过校验，未保存未完成回答' }] };
+    }
+  }
   if (!selected.length) return { text: '资料中未找到相关说明。可以补充通知，或换一个更具体的问题。', sources: [], mode: '原文检索' };
   if (!aiConfigured()) return {
     text: `已找到以下原文片段，可点击来源核对。当前使用关键词检索，DeepSeek 配置完成后可生成归纳回答。\n\n${sources.map((source, i) => `[${i + 1}] ${source.quote}`).join('\n\n')}`,

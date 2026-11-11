@@ -82,3 +82,13 @@ test('questions rebuild a missing index and do not invent personal registration 
   const history = await answer('我报名过什么比赛', [], [document]);
   assert.match(history.text, /尚无你的实际报名记录/); assert.equal(history.sources.length, 0);
 });
+
+test('a failed tool workflow returns clearly labeled source excerpts instead of an unverified answer', async t => {
+  const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
+  t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 503 }));
+  t.mock.method(console, 'error', () => undefined);
+  const document = doc(['视频要求：MP4格式，三分钟。']);
+  const result = await answer('视频要求', [], [document], { fields: [], tasks: [] });
+  assert.equal(result.mode, '原文摘录'); assert.ok(result.sources[0].quote.includes('三分钟'));
+});
