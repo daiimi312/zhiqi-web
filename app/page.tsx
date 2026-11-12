@@ -34,6 +34,12 @@ import {
   KeyRound,
 } from 'lucide-react';
 import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
+import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_PLACEHOLDER,
+  EXISTING_PASSWORD_MAX_LENGTH,
+} from '@/lib/password-policy';
 import AuthPanel from './auth-panel';
 import ProfileDialog from './profile-dialog';
 import EligibilityPanel from './eligibility-panel';
@@ -1498,7 +1504,7 @@ function WorkspaceHome({
                   value={currentPassword}
                   onChange={(event) => setCurrentPassword(event.target.value)}
                   required
-                  maxLength={128}
+                  maxLength={EXISTING_PASSWORD_MAX_LENGTH}
                 />
               </label>
               <label>
@@ -1508,9 +1514,9 @@ function WorkspaceHome({
                   autoComplete="new-password"
                   value={newPassword}
                   onChange={(event) => setNewPassword(event.target.value)}
-                  placeholder="10—128 位密码"
-                  minLength={10}
-                  maxLength={128}
+                  placeholder={PASSWORD_PLACEHOLDER}
+                  minLength={PASSWORD_MIN_LENGTH}
+                  maxLength={PASSWORD_MAX_LENGTH}
                   required
                 />
               </label>

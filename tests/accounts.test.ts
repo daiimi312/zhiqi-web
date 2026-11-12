@@ -111,6 +111,25 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       assert.throws(() => unseal(parts.join('.')));
     });
     await t.test(
+      'new passwords accept 1 through 20 characters across account actions',
+      async () => {
+        // 在独立测试库检查边界，不创建正式站账号，也不发送真实邮件。
+        for (const value of ['a', 'a'.repeat(20)]) {
+          const hash = await hashPassword(value);
+          assert.equal(await verifyPassword(value, hash), true);
+        }
+        for (const value of ['', 'a'.repeat(21)]) {
+          await assert.rejects(hashPassword(value));
+          for (const action of ['register', 'reset-password']) {
+            await assert.rejects(
+              auth(action, { username, contact: email, password: value }),
+              (error: unknown) => error instanceof Error && error.name === 'ZodError',
+            );
+          }
+        }
+      },
+    );
+    await t.test(
       'configured registration requires a valid contact-bound single-use code',
       async () => {
         await assert.rejects(auth('register', { username, contact: email, password }), /验证码/);
@@ -149,7 +168,7 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
         const registered = await auth('register', {
           username: otherName,
           contact: otherEmail,
-          password,
+          password: 'a',
         });
         const user = await currentUser(
           new Request('http://localhost', { headers: { Cookie: cookie(registered) } }),
@@ -275,30 +294,68 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       },
     );
     await t.test('password recovery rejects expired codes and revokes old sessions', async () => {
+      const recoveredPassword = 'r'.repeat(20);
       const old = await auth('login', { identifier: email, password });
       const expired = await code(email, 'recover');
       await query('UPDATE challenges SET expires=0 WHERE id=?', [expired.challengeId]);
       await assert.rejects(
-        auth('reset-password', { ...expired, password: password + 'new' }),
+        auth('reset-password', { ...expired, password: recoveredPassword }),
         /验证码/,
       );
       const proof = await code(email, 'recover');
-      await auth('reset-password', { ...proof, password: password + 'new' });
+      await auth('reset-password', { ...proof, password: recoveredPassword });
       assert.equal(
         await currentUser(new Request('http://localhost', { headers: { Cookie: cookie(old) } })),
         null,
       );
       await assert.rejects(auth('login', { identifier: username, password }), /账号或密码/);
-      const updated = await auth('login', { identifier: username, password: password + 'new' });
+      const updated = await auth('login', { identifier: username, password: recoveredPassword });
       assert.ok(
         await currentUser(
           new Request('http://localhost', { headers: { Cookie: cookie(updated) } }),
         ),
       );
-      await auth('logout', {}, cookie(updated));
+      for (const value of ['', 'a'.repeat(21)]) {
+        await assert.rejects(
+          auth(
+            'change-password',
+            { currentPassword: recoveredPassword, password: value },
+            cookie(updated),
+          ),
+          (error: unknown) => error instanceof Error && error.name === 'ZodError',
+        );
+      }
+      const changed = await auth(
+        'change-password',
+        { currentPassword: recoveredPassword, password: 'x' },
+        cookie(updated),
+      );
+      const shortLogin = await auth('login', { identifier: username, password: 'x' });
       assert.equal(
         await currentUser(
           new Request('http://localhost', { headers: { Cookie: cookie(updated) } }),
+        ),
+        null,
+      );
+      const shortReset = await code(email, 'recover');
+      await auth('reset-password', { ...shortReset, password: 'y' });
+      const resetLogin = await auth('login', { identifier: username, password: 'y' });
+      assert.equal(
+        await currentUser(
+          new Request('http://localhost', { headers: { Cookie: cookie(shortLogin) } }),
+        ),
+        null,
+      );
+      assert.equal(
+        await currentUser(
+          new Request('http://localhost', { headers: { Cookie: cookie(changed) } }),
+        ),
+        null,
+      );
+      await auth('logout', {}, cookie(resetLogin));
+      assert.equal(
+        await currentUser(
+          new Request('http://localhost', { headers: { Cookie: cookie(resetLogin) } }),
         ),
         null,
       );

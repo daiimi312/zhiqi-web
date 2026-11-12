@@ -9,8 +9,13 @@ import nodemailer from 'nodemailer';
 import { z } from 'zod';
 import { query, transaction } from './store.ts';
 import { contactHash, digest, seal } from './crypto.ts';
+import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  EXISTING_PASSWORD_MAX_LENGTH,
+} from './password-policy.ts';
 
-const passwordSchema = z.string().min(10).max(128);
+const passwordSchema = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH);
 const usernameSchema = z
   .string()
   .trim()
@@ -183,7 +188,7 @@ export async function handleAuth(request: Request, action: string) {
     const { identifier, password } = z
       .object({
         identifier: z.string().trim().min(1).max(254),
-        password: z.string().min(1).max(128),
+        password: z.string().min(PASSWORD_MIN_LENGTH).max(EXISTING_PASSWORD_MAX_LENGTH),
       })
       .parse(body);
     await rateLimit(`login:${identifier.toLowerCase()}`, 10, 300000);
@@ -209,7 +214,10 @@ export async function handleAuth(request: Request, action: string) {
     const user = await currentUser(request);
     if (!user) throw new AuthError();
     const input = z
-      .object({ currentPassword: z.string().min(1).max(128), password: passwordSchema })
+      .object({
+        currentPassword: z.string().min(PASSWORD_MIN_LENGTH).max(EXISTING_PASSWORD_MAX_LENGTH),
+        password: passwordSchema,
+      })
       .parse(body);
     const hashed = await hashPassword(input.password);
     const cookie = await transaction(async () => {

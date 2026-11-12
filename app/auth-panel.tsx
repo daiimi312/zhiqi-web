@@ -2,6 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import {
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_PLACEHOLDER,
+  EXISTING_PASSWORD_MAX_LENGTH,
+} from '@/lib/password-policy';
+import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
@@ -296,9 +302,9 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
-                  minLength={mode === 'login' ? 1 : 10}
-                  maxLength={128}
-                  placeholder={mode === 'login' ? '输入密码' : '10—128 位密码'}
+                  minLength={PASSWORD_MIN_LENGTH}
+                  maxLength={mode === 'login' ? EXISTING_PASSWORD_MAX_LENGTH : PASSWORD_MAX_LENGTH}
+                  placeholder={mode === 'login' ? '输入密码' : PASSWORD_PLACEHOLDER}
                   disabled={!!busy}
                 />
                 <button
@@ -320,8 +326,8 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
                 value={confirm}
                 onChange={(e) => setConfirm(e.target.value)}
                 required
-                minLength={10}
-                maxLength={128}
+                minLength={PASSWORD_MIN_LENGTH}
+                maxLength={PASSWORD_MAX_LENGTH}
                 placeholder="再输入一次密码"
                 disabled={!!busy}
               />
