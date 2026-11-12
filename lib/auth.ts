@@ -8,6 +8,12 @@ import {
 } from 'node:crypto';
 // 发件服务由独立模块配置，账号流程不区分邮箱服务商。
 import { mailConfigured, sendVerificationEmail } from './mail.ts';
+// 首次部署使用服务器密钥，与普通邮箱注册完全分开。
+import {
+  installationRequired,
+  installationToken,
+  createInstallationAccount,
+} from './installation.ts';
 // 在处理请求前校验字段类型、长度和格式。
 import { z } from 'zod';
 // 统一使用项目的参数化查询和事务接口访问数据库。
@@ -166,8 +172,8 @@ export async function rateLimit(id: string, max: number, period: number) {
   if (Number(row.count) > max) throw new AuthError('尝试次数较多，请稍后重试', 429);
 }
 // 公开状态只返回是否填写了发信配置，服务商、账号和授权信息不进入响应。
-export const deliveryConfigured = () => ({
-  email: mailConfigured(),
+export const deliveryConfigured = async () => ({
+  email: await mailConfigured(),
 });
 // 开发环境必须显式设置为 1，才允许使用临时免邮箱验证注册。
 export const unverifiedRegistration = () => process.env.ALLOW_UNVERIFIED_REGISTRATION === '1';
@@ -222,6 +228,7 @@ export async function handleAuth(request: Request, action: string) {
       'reset-password',
       'recover-username',
       'change-password',
+      'setup',
     ].includes(action)
   )
     throw new AuthError('接口不存在', 404);
@@ -231,6 +238,29 @@ export async function handleAuth(request: Request, action: string) {
   await rateLimit(`auth:${ip}`, 40, 300000);
   // 读取 JSON 请求体，后续按不同操作校验所需字段。
   const body = await request.json();
+  if (action === 'setup') {
+    // 已有站点关闭初始化；外部访问者不能用这个接口再创建免邮箱账号。
+    if (!(await installationRequired())) throw new AuthError('网站已初始化，请直接登录', 409);
+    await rateLimit(`setup:${ip}`, 5, 300000);
+    const input = z
+      .object({
+        token: z.string().min(24).max(128),
+        username: usernameSchema,
+        password: passwordSchema,
+        confirmPassword: passwordSchema,
+      })
+      .strict()
+      .parse(body);
+    if (input.password !== input.confirmPassword) throw new AuthError('两次输入的密码不一致', 400);
+    // 只比较固定长度摘要，不把部署密钥写入日志、会话或数据库。
+    const expected = await installationToken();
+    if (!timingSafeEqual(Buffer.from(digest(input.token)), Buffer.from(digest(expected))))
+      throw new AuthError('部署密钥不正确', 403);
+    const id = await createInstallationAccount(input.username, await hashPassword(input.password));
+    if (!id) throw new AuthError('网站已初始化，请直接登录', 409);
+    // 首个账号可以先不绑定邮箱，创建后签发正常的登录会话。
+    return reply({ username: input.username, message: '初始化完成' }, await session(id, request));
+  }
   if (action === 'login') {
     // 登录允许输入用户名或邮箱，密码长度兼容旧账号。
     const { identifier, password } = z
@@ -307,8 +337,11 @@ export async function handleAuth(request: Request, action: string) {
       .parse(body);
     // 发信前先标准化邮箱，后续查询和限流都使用此值。
     const contact = normalizeEmail(input.contact);
+    // 首次部署尚未完成时，不允许普通注册抢先占用空站点。
+    if (input.purpose === 'register' && (await installationRequired()))
+      throw new AuthError('请先完成网站初始化', 409);
     // 发信未配置时明确报错，不生成可被误认为已发送的验证码。
-    if (!deliveryConfigured().email)
+    if (!(await deliveryConfigured()).email)
       throw new AuthError('邮箱验证码服务尚未开通，请联系管理员', 503);
     // 同一邮箱一分钟内最多请求发送一次验证码。
     await rateLimit(`send:${contact}`, 1, 60000);
@@ -368,7 +401,10 @@ export async function handleAuth(request: Request, action: string) {
     action !== 'recover-username' ? await hashPassword(passwordSchema.parse(input.password)) : '';
   // 只有注册可以提交新用户名，找回流程从数据库读取原用户名。
   const username = action === 'register' ? usernameSchema.parse(input.username) : '';
-  if (action === 'register' && !deliveryConfigured().email && unverifiedRegistration()) {
+  // 即使已经取得邮箱验证码，也不能绕过首次部署密钥创建首个账号。
+  if (action === 'register' && (await installationRequired()))
+    throw new AuthError('请先完成网站初始化', 409);
+  if (action === 'register' && !(await deliveryConfigured()).email && unverifiedRegistration()) {
     // 邮件暂未开通时允许基础注册，但不把联系方式标为已验证；找回流程仍必须验证。
     // 开发环境创建的账号保留未验证标记。
     const user = await createUser(username, contact, hashed, false);

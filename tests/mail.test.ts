@@ -139,7 +139,7 @@ test('SMTP acceptance is distinct from inbox delivery and failures release conne
     t.mock.method(console, 'info', (...items: unknown[]) => {
       logs.push(items);
     });
-    assert.deepEqual(await verifyMailConnection(), { provider: 'qq', verified: true });
+    assert.deepEqual(await verifyMailConnection(process.env), { provider: 'qq', verified: true });
     assert.equal(messages.length, 0, 'Connection checks must not send any email');
     for (const domain of [
       'qq.com',
@@ -151,7 +151,7 @@ test('SMTP acceptance is distinct from inbox delivery and failures release conne
       'icloud.com',
       'example.edu.cn',
     ]) {
-      await sendVerificationEmail(`receiver@${domain}`, '验证码 123456');
+      await sendVerificationEmail(`receiver@${domain}`, '验证码 123456', process.env);
     }
     assert.equal(messages.length, 8, 'Recipient providers must not be restricted');
     assert.ok(messages.every((mail) => mail.disableFileAccess && mail.disableUrlAccess));
@@ -160,7 +160,7 @@ test('SMTP acceptance is distinct from inbox delivery and failures release conne
       assert.ok(!recorded.includes(secret));
     accepted = false;
     await assert.rejects(
-      sendVerificationEmail('user@example.com', '验证码 123456'),
+      sendVerificationEmail('user@example.com', '验证码 123456', process.env),
       /未接受收件地址/,
     );
     assert.equal(closed, 10, 'Verify, accepted mail and rejected mail all close their connection');

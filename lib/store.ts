@@ -89,6 +89,8 @@ async function init() {
     `CREATE TABLE IF NOT EXISTS user_workspaces (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, body LONGTEXT NOT NULL${useMysql() ? ', INDEX workspace_owner (owner_id)' : ''})`,
     'CREATE TABLE IF NOT EXISTS user_chunks (workspace_id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS user_profiles (owner_id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL)',
+    // 站点配置与个人业务资料分开保存，配置正文使用相同的数据密钥加密。
+    'CREATE TABLE IF NOT EXISTS site_settings (id VARCHAR(40) PRIMARY KEY, body LONGTEXT NOT NULL)',
   ];
   // 依次建立缺失的表，已有表和已有业务数据保持原样。
   for (const sql of statements) await raw(sql);

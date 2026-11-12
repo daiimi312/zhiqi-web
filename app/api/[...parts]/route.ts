@@ -10,6 +10,9 @@ import {
   handleAuth,
 } from '@/lib/auth';
 import { seal, unseal } from '@/lib/crypto';
+// 初始化状态与配置权限由服务端检查，不能依赖页面是否显示按钮。
+import { installationRequired, installationToken, isSiteAdministrator } from '@/lib/installation';
+import { handleMailSettings } from '@/lib/mail-admin';
 import {
   withOwner,
   dataDir,
@@ -76,15 +79,22 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     if (resource === 'status' && method === 'GET') {
       // 身份仅从有效会话读取，不能采信客户端指定的用户 ID。
       const user = await currentUser(request);
+      const setupRequired = await installationRequired();
+      // 首次访问由网站运行账号生成本地密钥，公开响应中不包含密钥内容。
+      if (setupRequired) await installationToken();
       return json({
         auth: !user,
-        user,
-        delivery: deliveryConfigured(),
+        user: user ? { ...user, isAdmin: await isSiteAdministrator(user.id) } : null,
+        setupRequired,
+        delivery: await deliveryConfigured(),
         unverifiedRegistration: unverifiedRegistration(),
       });
     }
     // 注册、登录和找回交给账号模块，业务资料接口仍需单独验证登录。
     if (resource === 'auth' && method === 'POST') return await handleAuth(request, id);
+    // 配置接口自行校验当前账号的部署管理员权限，并只返回脱敏结果。
+    if (resource === 'settings' && id === 'mail' && !action)
+      return await handleMailSettings(request);
     // 身份仅从有效会话读取，不能采信客户端指定的用户 ID。
     const user = await currentUser(request);
     // 未登录时立即停止，不进入任何事项、文件或个人资料查询。

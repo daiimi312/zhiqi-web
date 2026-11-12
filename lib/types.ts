@@ -208,7 +208,9 @@ export type Status = {
   // true 表示当前请求还需要完成登录。
   auth: boolean;
   // 只包含当前会话公开身份，不携带邮箱密文或密码哈希。
-  user?: { id: string; username: string; contactVerified?: boolean } | null;
+  user?: { id: string; username: string; contactVerified?: boolean; isAdmin?: boolean } | null;
+  // 仅空站点开放首次部署，已有账号的站点始终走正常登录。
+  setupRequired?: boolean;
   // 只声明邮箱验证码渠道是否配置，不公开发信授权信息。
   delivery?: { email: boolean };
   // 显式开发开关，正式站不应允许跳过邮箱验证。

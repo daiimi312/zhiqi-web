@@ -32,6 +32,7 @@ import {
   Link2,
   LogOut,
   KeyRound,
+  Settings,
 } from 'lucide-react';
 import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
 import { conflictingDates } from '@/lib/notice-rules';
@@ -42,6 +43,9 @@ import {
   EXISTING_PASSWORD_MAX_LENGTH,
 } from '@/lib/password-policy';
 import AuthPanel from './auth-panel';
+// 首次部署与发件配置按需加载，普通工作台不必下载维护表单。
+const SetupPanel = dynamic(() => import('./setup-panel'));
+const MailSettingsDialog = dynamic(() => import('./mail-settings-dialog'));
 import ProfileDialog from './profile-dialog';
 import EligibilityPanel from './eligibility-panel';
 // 问答组件按需加载，首次打开工作台时不必下载全部问答交互代码。
@@ -199,6 +203,8 @@ export default function Home() {
         </div>
       </main>
     );
+  // 空站点先创建部署账号；初始化状态始终以服务器返回值为准。
+  if (status.setupRequired) return <SetupPanel onCompleted={sessionChanged} />;
   // 服务要求认证或没有有效用户时渲染账号表单。
   if (status.auth || !status.user)
     return (
@@ -239,6 +245,8 @@ function WorkspaceHome({
   const [error, setError] = useState('');
   // 短期成功提示与错误分别保存。
   const [notice, setNotice] = useState('');
+  // 只有服务器确认的部署管理员才显示邮箱配置入口。
+  const [mailSettings, setMailSettings] = useState(false);
   // 控制通知导入弹窗。
   const [upload, setUpload] = useState(false);
   // 文件、粘贴正文和公开链接三种导入模式互斥。
@@ -656,6 +664,16 @@ function WorkspaceHome({
             >
               <KeyRound size={15} />
             </button>
+            {status.user?.isAdmin && (
+              <button
+                className="icon-button"
+                aria-label="发件邮箱设置"
+                title="发件邮箱设置"
+                onClick={() => setMailSettings(true)}
+              >
+                <Settings size={15} />
+              </button>
+            )}
             <button
               className="icon-button"
               aria-label="退出登录"
@@ -679,6 +697,9 @@ function WorkspaceHome({
         </div>
       </aside>
 
+      {mailSettings && status.user?.isAdmin && (
+        <MailSettingsDialog onClose={() => setMailSettings(false)} onSaved={onSessionChanged} />
+      )}
       <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumb">

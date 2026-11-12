@@ -42,6 +42,7 @@ const {
 } = await import('../lib/store.ts');
 const { emptyProfile } = await import('../lib/eligibility.ts');
 const { seal, unseal, digest, contactHash } = await import('../lib/crypto.ts');
+const { installationToken } = await import('../lib/installation.ts');
 
 test('accounts, verification, sessions, encrypted storage and per-user ownership', async (t) => {
   const suffix = randomBytes(4).toString('hex');
@@ -84,11 +85,23 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
   };
   let firstId = '',
     secondId = '',
+    setupId = '',
     workspaceId = '';
   try {
+    // 普通账号场景先经过真实初始化，避免把开放注册误当成部署入口。
+    const initialized = await auth('setup', {
+      token: await installationToken(),
+      username: `owner_${suffix}`,
+      password: 'x',
+      confirmPassword: 'x',
+    });
+    assert.equal(initialized.status, 200);
+    setupId = (await currentUser(
+      new Request('http://localhost', { headers: { Cookie: cookie(initialized) } }),
+    ))!.id;
     await t.test('registration and account recovery accept email addresses only', async () => {
       assert.equal(normalizeEmail('  Owner@Example.com  '), 'owner@example.com');
-      assert.deepEqual(Object.keys(deliveryConfigured()), ['email']);
+      assert.deepEqual(Object.keys(await deliveryConfigured()), ['email']);
       for (const contact of ['13800138000', '+86 13800138000']) {
         for (const action of ['code', 'register', 'recover-username', 'reset-password']) {
           await assert.rejects(
@@ -112,7 +125,7 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
           process.env.SMTP_PROVIDER = 'qq';
           process.env.SMTP_USER = 'user@example.com';
           process.env.SMTP_PASS = 'test-authorization';
-          assert.equal(deliveryConfigured().email, true);
+          assert.equal((await deliveryConfigured()).email, true);
           const delivered = await auth('code', { contact, purpose: 'register' });
           const proof = await delivered.json();
           assert.equal(delivered.status, 200);
@@ -430,11 +443,17 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       );
     });
   } finally {
-    for (const id of [firstId, secondId].filter(Boolean)) {
+    for (const id of [firstId, secondId, setupId].filter(Boolean)) {
       await query('DELETE FROM user_profiles WHERE owner_id=?', [id]);
       await query('DELETE FROM sessions WHERE user_id=?', [id]);
       await query('DELETE FROM users WHERE id=?', [id]);
     }
+    // 本套测试创建的部署绑定随测试账号一起清理，不影响下一次独立验收。
+    if (setupId)
+      await query('DELETE FROM site_settings WHERE id IN (?,?)', [
+        'installation',
+        'installation-lock',
+      ]);
     if (workspaceId) {
       await query('DELETE FROM user_chunks WHERE workspace_id=?', [workspaceId]);
       await query('DELETE FROM user_workspaces WHERE id=?', [workspaceId]);

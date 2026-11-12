@@ -11,11 +11,13 @@ npm ci
 npm run dev
 ```
 
-浏览器打开 `http://127.0.0.1:3000`。本机配置在 `.env.local`，业务数据在 `.data`，两者均不进入 Git。本地首次使用也需要注册，没有默认账号。
+浏览器打开 `http://127.0.0.1:3000`。本机配置在 `.env.local`，业务数据在 `.data`，两者均不进入 Git。空站点先显示初始化页面，没有默认账号。
+
+运行 `npm run setup:token` 获取部署密钥，再在页面创建首个账号密码；此账号暂不需要邮箱。登录后点击账号旁的“发件邮箱设置”，选择服务商并填写授权信息。详细步骤见 [首次部署与验收](docs/首次部署与验收.md)。
 
 本地未配置发信服务时，可在 `.env.local` 中显式设置 `ALLOW_UNVERIFIED_REGISTRATION=1` 进行开发。正式站点要求邮箱验证码，不启用此开关。
 
-发件邮箱可切换服务商，也支持自定义 SMTP 和 OAuth2。配置步骤见 [邮箱配置](docs/邮箱配置.md)，连接与认证检查使用 `npm run mail:check`。收件邮箱不限制服务商。
+发件邮箱可在网页选择服务商，也支持自定义 SMTP 和 OAuth2。网页配置加密保存在 MySQL，未保存时兼容原有环境配置。步骤见 [邮箱配置](docs/邮箱配置.md)，连接与认证检查使用 `npm run mail:check`。收件邮箱不限制服务商。
 
 ## 提交和发布
 
@@ -62,6 +64,8 @@ npm test
 | `app/api/[...parts]/route.ts` | 业务接口、登录校验与用户范围 |
 | `lib/auth.ts` | 注册、会话、邮箱验证和密码找回 |
 | `lib/mail.ts` | 发件服务选择、SMTP 授权和邮件提交 |
+| `lib/installation.ts`、`lib/mail-admin.ts` | 首次部署、部署管理员权限与网页邮箱配置 |
+| `lib/site-settings.ts` | 站点配置加密读写 |
 | `lib/store.ts`、`lib/crypto.ts` | 用户隔离、事务和数据加密 |
 | `lib/parse.ts`、`lib/pdf.ts`、`lib/web.ts` | 文件与公开网页读取 |
 | `lib/eligibility.ts` | 分组匹配与资格逐项比较 |

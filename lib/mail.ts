@@ -2,6 +2,8 @@
 import nodemailer from 'nodemailer';
 // 连接参数只用于服务端类型检查，不加入浏览器代码。
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
+// 网页保存的发信配置优先于原有环境配置，读取始终留在服务端。
+import { mailEnvironment } from './site-settings.ts';
 
 // 预设沿用 Nodemailer 的服务名称，企业邮箱与个人邮箱分别配置。
 const providers: Record<string, string> = {
@@ -103,16 +105,18 @@ export function mailConfiguration(environment: Environment = process.env) {
 }
 
 /** 公开状态只表示已填写发信配置，不返回连接参数或授权信息。 */
-export const mailConfigured = () =>
-  Boolean(
-    process.env.MAIL_FROM &&
-    (process.env.SMTP_PROVIDER || process.env.SMTP_URL || process.env.SMTP_HOST),
+export async function mailConfigured() {
+  const environment = await mailEnvironment();
+  return Boolean(
+    environment.MAIL_FROM &&
+    (environment.SMTP_PROVIDER || environment.SMTP_URL || environment.SMTP_HOST),
   );
+}
 
 /** 检查连接与认证；不发送邮件，也不读取任何人的收件箱。 */
-export async function verifyMailConnection() {
+export async function verifyMailConnection(environment?: Environment) {
   // 使用与正式验证码完全相同的配置，避免检测和实际发信走不同服务。
-  const configuration = mailConfiguration();
+  const configuration = mailConfiguration(environment ?? (await mailEnvironment()));
   const transport = nodemailer.createTransport(configuration.options);
   try {
     // 校验连接、TLS 和认证，成功并不代表某个收件地址一定能够入箱。
@@ -125,9 +129,13 @@ export async function verifyMailConnection() {
 }
 
 /** 提交验证码，并确认发信服务器实际接受了目标收件地址。 */
-export async function sendVerificationEmail(contact: string, text: string) {
+export async function sendVerificationEmail(
+  contact: string,
+  text: string,
+  environment?: Environment,
+) {
   // 每次读取当前配置，测试环境和正式环境分别使用自己的授权信息。
-  const configuration = mailConfiguration();
+  const configuration = mailConfiguration(environment ?? (await mailEnvironment()));
   const transport = nodemailer.createTransport(configuration.options);
   try {
     // 邮件主题固定，禁用邮件内容引用本地文件或外部 URL 的能力。

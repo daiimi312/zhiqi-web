@@ -41,6 +41,8 @@ const tables = [
 ];
 // 记录各表删除前数量，输出只含统计而不包含用户资料。
 const counts = {};
+// 本地 SQLite 文件会被物理移除，先在内存保留全局发信配置的原密文。
+let mailConfigurationCiphertext;
 try {
   // 全部业务表在同一事务内清空，失败时不留下部分删除状态。
   await transaction(async () => {
@@ -53,6 +55,12 @@ try {
       // 表名来自固定列表，用户输入不能参与 SQL 表名拼接。
       await query(`DELETE FROM ${table}`);
     }
+    // 清空账号时解除旧管理员绑定，发件服务作为全局配置继续保留。
+    await query('DELETE FROM site_settings WHERE id=?', ['installation']);
+    if (actual === 'local') {
+      const [setting] = await query('SELECT body FROM site_settings WHERE id=?', ['mail']);
+      mailConfigurationCiphertext = setting?.body;
+    }
   });
 } finally {
   // 数据库操作结束后释放连接，即使删除失败也执行。
@@ -64,6 +72,17 @@ for (const entry of await readdir(dataDir, { withFileTypes: true })) {
   if (entry.name === '.encryption-key') continue;
   // 只删除明确数据目录内的条目，不跟随符号链接删除外部目标。
   await rm(path.join(dataDir, entry.name), { recursive: true, force: true });
+}
+// 仅恢复全局发信配置，不恢复旧账号、旧部署密钥或任何业务资料。
+if (actual === 'local' && typeof mailConfigurationCiphertext === 'string') {
+  try {
+    await query('INSERT INTO site_settings (id,body) VALUES (?,?)', [
+      'mail',
+      mailConfigurationCiphertext,
+    ]);
+  } finally {
+    await closeStore();
+  }
 }
 // 输出目标库和删除统计，清空后不会创建默认账号。
 console.log(JSON.stringify({ database: actual, removed: counts, defaultAccountsCreated: 0 }));

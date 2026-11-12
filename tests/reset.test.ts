@@ -15,6 +15,8 @@ test('全站清空命令要求显式目标，删除全部业务数据但保留�
   process.env.DATA_ENCRYPTION_KEY = randomBytes(32).toString('hex');
   delete process.env.DATABASE_URL;
   const { query, closeStore } = await import('../lib/store.ts');
+  const { readSiteSetting, writeSiteSetting } = await import('../lib/site-settings.ts');
+  const { installationRequired } = await import('../lib/installation.ts');
   const reset = fileURLToPath(new URL('../scripts/reset-data.mjs', import.meta.url));
   try {
     await query('INSERT INTO users VALUES (?,?,?,?,?,?)', [
@@ -38,10 +40,16 @@ test('全站清空命令要求显式目标，删除全部业务数据但保留�
     await query('INSERT INTO user_workspaces VALUES (?,?,?)', ['workspace', 'user', 'encrypted']);
     await query('INSERT INTO user_chunks VALUES (?,?)', ['workspace', 'encrypted']);
     await query('INSERT INTO user_profiles VALUES (?,?)', ['user', 'encrypted']);
+    await writeSiteSetting('installation', { ownerId: 'user', completedAt: Date.now() });
+    await writeSiteSetting('mail', {
+      SMTP_PROVIDER: 'qq',
+      SMTP_PASS: 'test-only-global-mail-setting',
+    });
     await closeStore();
     const outside = path.join(directory, 'outside');
     await writeFile(outside, 'keep');
     await writeFile(path.join(process.env.DATA_DIR, '.encryption-key'), 'keep');
+    await writeFile(path.join(process.env.DATA_DIR, '.setup-token'), 'old-installation-token');
     await symlink(outside, path.join(process.env.DATA_DIR, 'uploads', 'link'));
     await assert.rejects(run(process.execPath, [reset, '--all-user-data', '--database=wrong']));
     assert.equal(Number((await query('SELECT COUNT(*) AS total FROM users'))[0].total), 1);
@@ -61,6 +69,13 @@ test('全站清空命令要求显式目标，删除全部业务数据但保留�
     await assert.rejects(access(path.join(process.env.DATA_DIR, 'uploads', 'link')));
     await access(outside);
     await access(path.join(process.env.DATA_DIR, '.encryption-key'));
+    await assert.rejects(access(path.join(process.env.DATA_DIR, '.setup-token')));
+    assert.equal(await readSiteSetting('installation'), undefined);
+    assert.deepEqual(await readSiteSetting('mail'), {
+      SMTP_PROVIDER: 'qq',
+      SMTP_PASS: 'test-only-global-mail-setting',
+    });
+    assert.equal(await installationRequired(), true);
   } finally {
     await closeStore();
     await rm(directory, { recursive: true, force: true });
