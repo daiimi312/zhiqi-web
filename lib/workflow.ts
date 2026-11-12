@@ -5,7 +5,7 @@ import { draftTasks, rankChunks } from './core.ts';
 import type { Chunk, Field, NoticeDocument, Source, Task, WorkflowStep, PersonalProfile } from './types.ts';
 
 export type WorkflowEvent = { type: 'step'; step: WorkflowStep } | { type: 'delta'; text: string };
-export type AnswerOptions = { fields: Field[]; tasks: Task[]; profile?: PersonalProfile; onEvent?: (event: WorkflowEvent) => void; signal?: AbortSignal };
+export type AnswerOptions = { fields: Field[]; tasks: Task[]; profile?: PersonalProfile; analysisWarning?: string; onEvent?: (event: WorkflowEvent) => void; signal?: AbortSignal };
 const tools = [
   { type: 'function', function: { name: 'check_eligibility', description: '根据当前账号已保存的个人条件与当前事项原文逐项核对资格，区分符合、不符合、缺少信息和需人工确认。不能指定用户或事项 ID。', parameters: { type: 'object', properties: {}, additionalProperties: false } } },
   { type: 'function', function: { name: 'search_notices', description: '检索当前事项的通知原文。可将用户问题改写为具体的报名、材料、资格、日期关键词。返回带编号的原文片段。', parameters: { type: 'object', properties: { query: { type: 'string', description: '2—500 字的检索问题或关键词' } }, required: ['query'], additionalProperties: false } } },
@@ -42,13 +42,13 @@ export async function workflowAnswer(question: string, chunks: Chunk[], document
     z.object({}).strict().parse(input);
     if (name === 'check_eligibility') {
       if (!options.fields.some(field => field.type === 'eligibility')) return { status: 'review', groups: [], complete: false, reason: '尚无已提取的资格要求，请核对原文或补充通知' };
-      const result = await checkEligibility({ documents, fields: options.fields }, options.profile || emptyProfile());
+      const result = await checkEligibility({ documents, fields: options.fields, analysisWarning: options.analysisWarning }, options.profile || emptyProfile());
       let complete = true;
       const groups = result.groups.map(group => ({ label: group.label, status: group.status, checks: group.checks.map(check => {
         const number = reference(check.source); if (!number) complete = false;
         return { label: check.label, actual: check.actual, expected: check.expected, status: check.status, number };
       }).filter(check => check.number) }));
-      return { status: complete ? result.status : 'review', groups, complete, requiresUserReview: true };
+      return { status: complete ? result.status : 'review', groups, complete, warning: result.warning, requiresUserReview: true };
     }
     if (name === 'compare_deadlines') {
       const dates = options.fields.filter(field => field.type === 'date').flatMap(field => {

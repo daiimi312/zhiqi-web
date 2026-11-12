@@ -29,7 +29,7 @@ const fieldSchema = z.object({ fields: z.array(z.object({
   value: z.string().max(600), page: z.number().int().positive(), quote: z.string().min(2).max(600),
 })).max(60) });
 
-async function analyzeWithAI(document: NoticeDocument): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules' }> {
+async function analyzeWithAI(document: NoticeDocument): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules'; warning?: string }> {
   const chunks = splitChunks(document);
   const vectors: number[][] = [];
   if (process.env.EMBEDDING_BASE_URL && process.env.EMBEDDING_API_KEY && process.env.EMBEDDING_MODEL) {
@@ -39,6 +39,7 @@ async function analyzeWithAI(document: NoticeDocument): Promise<{ fields: Field[
   if (!aiConfigured()) return { fields: extractRules(document), chunks, mode: 'rules' };
   const batches = extractionBatches(document.pages);
   const parsedFields: z.infer<typeof fieldSchema>['fields'] = [];
+  let rejectedReferences = 0;
   for (let offset = 0; offset < batches.length; offset += 2) {
     const results = await Promise.all(batches.slice(offset, offset + 2).map(async batch => {
       const messages = [
@@ -52,10 +53,13 @@ async function analyzeWithAI(document: NoticeDocument): Promise<{ fields: Field[
         try {
           content = await completion(messages, true);
           const parsed = fieldSchema.parse(JSON.parse(content));
-          for (const field of parsed.fields) {
-            if (!batch.some(part => part.page === field.page && part.text.replace(/\s/g, '').includes(field.quote.replace(/\s/g, '')))) throw new Error('模型提取的引用与当前原文批次不匹配，请重试');
+          const verified = parsed.fields.filter(field => batch.some(part => part.page === field.page && part.text.replace(/\s/g, '').includes(field.quote.replace(/\s/g, ''))));
+          if (verified.length !== parsed.fields.length) {
+            if (!attempt || !verified.length) throw new Error('模型提取的引用与当前原文批次不匹配，请重试');
+            // 重试后仍有少数引用失败时，保留其他已核验字段，并明确告知用户哪些结果未纳入。
+            rejectedReferences += parsed.fields.length - verified.length;
           }
-          return parsed.fields;
+          return verified;
         } catch (error) {
           if (attempt || !(error instanceof z.ZodError || error instanceof SyntaxError || error instanceof Error && error.message.includes('引用'))) throw error;
           messages.push({ role: 'assistant', content }, { role: 'system', content: '上次输出未通过校验：' + (error instanceof SyntaxError ? 'JSON语法有误。所有键名都必须有成对双引号，字符串内双引号必须转义，不要在JSON之外输出任何字符。' : '字段结构或原文引用不匹配。') + '请修正后仅返回完整JSON，仅使用输入批次原始页码和连续原文，逐字检查quote，不能合并跨页或不连续段落。' });
@@ -84,7 +88,7 @@ async function analyzeWithAI(document: NoticeDocument): Promise<{ fields: Field[
       ...(date ? { date } : {}), confirmed: false,
       source: { documentId: document.id, name: document.name, page: field.page, quote: field.quote } };
   });
-  return { fields, chunks, mode: 'ai' };
+  return { fields, chunks, mode: 'ai', ...(rejectedReferences ? { warning: `${rejectedReferences} 条模型结果无法定位到原文，已略去；其余要求已保留。请查看原文补充核对，或在“通知原文”中重新整理。` } : {}) };
 }
 
 export async function analyze(document: NoticeDocument): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules'; warning?: string }> {

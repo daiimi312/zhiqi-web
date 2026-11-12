@@ -167,7 +167,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
             const send = (event: unknown) => { if (!closed && !abort.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); };
             void withOwner(user.id, async () => {
               try {
-                const result = await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks, profile, signal: abort.signal, onEvent: send });
+                const result = await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks, profile, analysisWarning: workspace.analysisWarning, signal: abort.signal, onEvent: send });
                 abort.signal.throwIfAborted();
                 send({ type: 'result', workspace: await save(result) });
               } catch (error) {
@@ -179,7 +179,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
         });
         return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' } });
       }
-      return json(await save(await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks, profile })));
+      return json(await save(await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks, profile, analysisWarning: workspace.analysisWarning })));
     }
     if (action === 'adopt-plan' && method === 'POST') {
       // 客户端只提交消息 ID，不能上传任意任务；采用前重新检查要求是否已更新。

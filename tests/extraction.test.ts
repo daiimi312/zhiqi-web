@@ -81,6 +81,19 @@ test('short source quotations cannot substantiate extra material requirements in
   assert.ok(!JSON.stringify(result.fields).includes('身份证'));
 });
 
+test('引用重试后仍失败的字段被丢弃，其他真实字段保留并显示待核对提示', async t => {
+  const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return Response.json({ choices: [{ message: { content: JSON.stringify({ fields: [
+    { type: 'material', label: '报名表', value: '提交报名表。', page: 1, quote: '提交报名表。' },
+    { type: 'material', label: '不存在的材料', value: '提交身份证。', page: 2, quote: '提交身份证。' },
+  ] }) } }] }); });
+  const result = await analyze(doc(['材料要求：提交报名表。']));
+  assert.equal(calls, 2); assert.equal(result.mode, 'ai'); assert.equal(result.fields.length, 1);
+  assert.match(result.warning!, /1 条/); assert.ok(!JSON.stringify(result.fields).includes('身份证'));
+});
+
 test('questions rebuild a missing index and do not invent personal registration history', async t => {
   const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'unit-test-only';
   t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });

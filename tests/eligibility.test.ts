@@ -61,3 +61,12 @@ test('模型失败、结构或引用不合法时仅保留待人工核对的原�
   assert.equal(result.mode, 'rules'); assert.equal(result.status, 'review');
   assert.equal(result.groups[0].checks[0].source.quote, fields[0].source.quote);
 });
+
+test('通知仅完成部分提取时，即使已知条件符合也不能宣称整体符合', async t => {
+  const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'synthetic-key';
+  t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify({ groups: [{ label: '本科组', conditions: core }] }) } }] }));
+  const result = await checkEligibility({ ...workspace, analysisWarning: '一条结果引用失败' }, profile);
+  assert.equal(result.status, 'review'); assert.ok(result.warning);
+  assert.notEqual(result.fingerprint, eligibilityFingerprint(workspace, profile));
+});
