@@ -9,6 +9,7 @@
     "start": "next start --hostname 0.0.0.0 --port 3000",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "mail:check": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/check-mail.mjs",
     "format": "prettier --write app lib scripts tests deploy next.config.ts package.json",
     "format:check": "prettier --check app lib scripts tests deploy next.config.ts package.json",
     "deploy": "node scripts/deploy.mjs",

@@ -41,7 +41,7 @@ const {
   closeStore,
 } = await import('../lib/store.ts');
 const { emptyProfile } = await import('../lib/eligibility.ts');
-const { seal, unseal, digest } = await import('../lib/crypto.ts');
+const { seal, unseal, digest, contactHash } = await import('../lib/crypto.ts');
 
 test('accounts, verification, sessions, encrypted storage and per-user ownership', async (t) => {
   const suffix = randomBytes(4).toString('hex');
@@ -51,14 +51,18 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
     otherName = `other_${suffix}`;
   const password = 'Test-password-137!';
   const outbox: { to: string; text: string }[] = [];
+  let smtpAccepts = true;
   process.env.SMTP_URL = 'smtp://never-contacted.invalid';
   process.env.MAIL_FROM = 'test@example.com';
   process.env.ALLOW_UNVERIFIED_REGISTRATION = '1';
   t.mock.method(nodemailer, 'createTransport', (() => ({
     sendMail: async (mail: { to: string; text: string }) => {
       outbox.push(mail);
+      return { accepted: smtpAccepts ? [mail.to] : [], rejected: [], messageId: 'test-message' };
     },
+    close: () => {},
   })) as unknown as typeof nodemailer.createTransport);
+  t.mock.method(console, 'info', () => {});
   const auth = (action: string, body: unknown, cookie = '') =>
     handleAuth(
       new Request(`http://localhost/api/auth/${action}`, {
@@ -96,6 +100,62 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       }
       assert.equal(outbox.length, 0, 'Invalid contacts must not trigger email delivery');
     });
+    await t.test(
+      'selected senders work without a legacy URL and failed delivery removes the code',
+      async () => {
+        // 使用隔离测试库和模拟邮件，既不调用生产账号，也不发送外部邮件。
+        const contact = `delivery-${suffix}@icloud.com`;
+        const keys = ['SMTP_PROVIDER', 'SMTP_USER', 'SMTP_PASS', 'SMTP_URL'] as const;
+        const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+        try {
+          delete process.env.SMTP_URL;
+          process.env.SMTP_PROVIDER = 'qq';
+          process.env.SMTP_USER = 'user@example.com';
+          process.env.SMTP_PASS = 'test-authorization';
+          assert.equal(deliveryConfigured().email, true);
+          const delivered = await auth('code', { contact, purpose: 'register' });
+          const proof = await delivered.json();
+          assert.equal(delivered.status, 200);
+          assert.equal(
+            (await query('SELECT id FROM challenges WHERE id=?', [proof.challengeId])).length,
+            1,
+          );
+          await query('DELETE FROM challenges WHERE id=?', [proof.challengeId]);
+          await query('DELETE FROM rate_limits WHERE id=?', [digest(`send:${contact}`)]);
+          // SMTP 没有接受地址时必须失败，并删除刚创建的验证码。
+          smtpAccepts = false;
+          await assert.rejects(
+            auth('code', { contact, purpose: 'register' }),
+            (error: unknown) =>
+              error instanceof AuthError &&
+              error.status === 502 &&
+              error.message === '验证码发送失败，请稍后重试',
+          );
+          assert.equal(
+            (await query('SELECT id FROM challenges WHERE contact_hash=?', [contactHash(contact)]))
+              .length,
+            0,
+          );
+          for (const domain of [
+            'qq.com',
+            '163.com',
+            '126.com',
+            'gmail.com',
+            'outlook.com',
+            'hotmail.com',
+            'icloud.com',
+          ])
+            assert.equal(normalizeEmail(`  USER@${domain.toUpperCase()}  `), `user@${domain}`);
+        } finally {
+          // 恢复本测试的发信环境，不影响后面的注册和找回场景。
+          smtpAccepts = true;
+          for (const key of keys) {
+            if (previous[key] === undefined) delete process.env[key];
+            else process.env[key] = previous[key];
+          }
+        }
+      },
+    );
     await t.test('password hashes are salted; AES-GCM detects tampering', async () => {
       const first = await hashPassword(password),
         second = await hashPassword(password);

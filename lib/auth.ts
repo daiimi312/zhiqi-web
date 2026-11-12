@@ -6,8 +6,8 @@ import {
   scrypt as scryptCallback,
   timingSafeEqual,
 } from 'node:crypto';
-// 邮箱验证码通过服务器的 SMTP 连接发送。
-import nodemailer from 'nodemailer';
+// 发件服务由独立模块配置，账号流程不区分邮箱服务商。
+import { mailConfigured, sendVerificationEmail } from './mail.ts';
 // 在处理请求前校验字段类型、长度和格式。
 import { z } from 'zod';
 // 统一使用项目的参数化查询和事务接口访问数据库。
@@ -165,23 +165,12 @@ export async function rateLimit(id: string, max: number, period: number) {
   const [row] = await query('SELECT count FROM rate_limits WHERE id=?', [key]);
   if (Number(row.count) > max) throw new AuthError('尝试次数较多，请稍后重试', 429);
 }
-// 只有 SMTP 地址和发件地址都已设置，接口才声明邮箱发信服务可用。
+// 公开状态只返回是否填写了发信配置，服务商、账号和授权信息不进入响应。
 export const deliveryConfigured = () => ({
-  email: Boolean(process.env.SMTP_URL && process.env.MAIL_FROM),
+  email: mailConfigured(),
 });
 // 开发环境必须显式设置为 1，才允许使用临时免邮箱验证注册。
 export const unverifiedRegistration = () => process.env.ALLOW_UNVERIFIED_REGISTRATION === '1';
-/**
- * 通过服务端 SMTP 配置发送账号验证码。授权码只在服务器使用，不进入接口响应或浏览器。
- */
-async function deliver(contact: string, text: string) {
-  // 发信地址和授权信息只从服务器环境读取。
-  const transport = nodemailer.createTransport(process.env.SMTP_URL!, {
-    from: process.env.MAIL_FROM,
-  });
-  // 等待邮件提交完成，发送失败时由上层删除验证码记录。
-  await transport.sendMail({ to: contact, subject: '知期账号验证', text });
-}
 /**
  * 创建没有初始事项的新账号，联系方式加密保存，唯一性通过摘要判断。
  * 用户名和联系方式冲突统一转换为可展示的注册错误。
@@ -345,7 +334,10 @@ export async function handleAuth(request: Request, action: string) {
       );
       try {
         // 等邮件提交成功后再返回，验证码不出现在接口响应中。
-        await deliver(contact, `你的知期验证码为 ${code}，10 分钟内有效。请勿向他人透露。`);
+        await sendVerificationEmail(
+          contact,
+          `你的知期验证码为 ${code}，10 分钟内有效。请勿向他人透露。`,
+        );
       } catch {
         // 发信失败后删除本次验证码，避免留下无法正常使用的记录。
         await query('DELETE FROM challenges WHERE id=?', [id]);

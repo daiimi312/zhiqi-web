@@ -15,13 +15,15 @@ npm run dev
 
 本地未配置发信服务时，可在 `.env.local` 中显式设置 `ALLOW_UNVERIFIED_REGISTRATION=1` 进行开发。正式站点要求邮箱验证码，不启用此开关。
 
+发件邮箱可切换服务商，也支持自定义 SMTP 和 OAuth2。配置步骤见 [邮箱配置](docs/邮箱配置.md)，连接与认证检查使用 `npm run mail:check`。收件邮箱不限制服务商。
+
 ## 提交和发布
 
 已经配置私有远端 `deploy`，地址为 `deploy-server:/srv/git/example-app.git`。SSH 专用密钥位于本机 `~/.ssh/id_ed25519_zhiqi_deploy`，不放入项目。
 
 ```bash
 git add .
-git commit -m "说明本次修改"
+git commit -m "优化代码"
 npm run deploy
 ```
 
@@ -59,6 +61,7 @@ npm test
 | `app/page.tsx` | 会话切换、事项导航、上传、待办和原文抽屉 |
 | `app/api/[...parts]/route.ts` | 业务接口、登录校验与用户范围 |
 | `lib/auth.ts` | 注册、会话、邮箱验证和密码找回 |
+| `lib/mail.ts` | 发件服务选择、SMTP 授权和邮件提交 |
 | `lib/store.ts`、`lib/crypto.ts` | 用户隔离、事务和数据加密 |
 | `lib/parse.ts`、`lib/pdf.ts`、`lib/web.ts` | 文件与公开网页读取 |
 | `lib/eligibility.ts` | 分组匹配与资格逐项比较 |
