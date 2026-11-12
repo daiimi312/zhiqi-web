@@ -34,6 +34,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
+import { conflictingDates } from '@/lib/notice-rules';
 import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_MAX_LENGTH,
@@ -292,16 +293,7 @@ function WorkspaceHome({
       )
     : 0;
   // 同标签却有不同明确日期时提示冲突，不能自动选择其中一个。
-  const conflicts = pendingDates.filter((field) =>
-    pendingDates.some(
-      (other) =>
-        other.id !== field.id &&
-        other.label === field.label &&
-        other.date &&
-        field.date &&
-        other.date !== field.date,
-    ),
-  );
+  const conflicts = conflictingDates(pendingDates);
 
   // 服务器返回一个事项时只替换该 ID，其他事项仍保留。
   function update(workspace: Workspace) {
@@ -905,7 +897,10 @@ function WorkspaceHome({
                   {tab === 'overview' && (
                     <div className="panel-body">
                       {current.analysisWarning && (
-                        <div className="analysis-warning" role="status">
+                        <div
+                          className={`analysis-warning${current.extractionMode === 'ai' ? ' is-partial' : ''}`}
+                          role="status"
+                        >
                           <AlertCircle size={16} />
                           <p>{current.analysisWarning}</p>
                         </div>

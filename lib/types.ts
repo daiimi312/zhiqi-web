@@ -31,6 +31,8 @@ export type Field = {
 };
 /** 当前事项的原文快照。pages 保留原始页序；path 指向加密文件，不接受客户端自定路径。 */
 export type NoticeDocument = {
+  // 每份通知分别保存整理状态，补充新通知不能覆盖另一份仍未完成的警告。
+  analysisWarning?: string;
   // 记录的稳定 ID，用于页面更新、服务器查找和去重。
   id: string;
   // 原文展示名称，不用它作为磁盘路径或权限凭据。
@@ -105,6 +107,8 @@ export type PersonalProfile = {
   major: string;
   // 学历值来自统一选项，未填写时保持空字符串。
   education: string;
+  // 兼容旧资料，未填写时不能把五年制限定错误套用到所有专科生。
+  programLength?: string;
   // 保存全日制或非全日制等已声明选项。
   studyMode: string;
   // 区分在校与已毕业，不能根据年龄等信息猜测。

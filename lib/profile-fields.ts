@@ -1,6 +1,8 @@
 // 输入框选项和后端比较共用这些枚举，顺序也用于学历等级判断。
 export const profileOptions = {
   education: ['专科', '本科', '硕士', '博士'],
+  // 学历不能代替学制，五年制高职的年级限制只适用于对应学制。
+  programLength: ['三年制', '五年制', '四年制', '其他'],
   studyMode: ['全日制', '非全日制'],
   enrollment: ['在校', '已毕业'],
   grade: [
@@ -23,6 +25,7 @@ export const profileLabels = {
   school: '学校',
   major: '专业',
   education: '学历层次',
+  programLength: '学制',
   studyMode: '学习形式',
   enrollment: '学籍状态',
   grade: '年级',

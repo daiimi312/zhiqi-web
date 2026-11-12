@@ -2499,6 +2499,11 @@ p {
   font-size: 12px;
   line-height: 1.8;
 }
+/* 部分条目未通过来源核验时仍有可用结果，用信息色区分整份服务失败。 */
+.analysis-warning.is-partial {
+  background: var(--accent-soft);
+  color: var(--ink-soft);
+}
 .analysis-warning > svg {
   flex-shrink: 0;
   margin-top: 3px;

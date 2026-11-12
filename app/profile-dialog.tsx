@@ -95,7 +95,7 @@ export default function ProfileDialog({
               <label key={key}>
                 {profileLabels[key]}
                 <input
-                  value={draft[key]}
+                  value={draft[key] || ''}
                   maxLength={100}
                   disabled={busy}
                   onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
@@ -107,7 +107,7 @@ export default function ProfileDialog({
               <label key={key}>
                 {profileLabels[key]}
                 <select
-                  value={draft[key]}
+                  value={draft[key] || ''}
                   disabled={busy}
                   onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
                 >

@@ -15,6 +15,164 @@ const doc = (pages: string[]): NoticeDocument => ({
   pages,
 });
 
+test('服务遗漏共同在读条件时仍用真实原文补齐，不能只凭学历就判定资格', async (t) => {
+  const previous = process.env.AI_API_KEY;
+  process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => {
+    if (previous === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = previous;
+  });
+  const quote = '每队不超过3人。';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              fields: [{ type: 'eligibility', label: '队伍人数', value: quote, page: 1, quote }],
+            }),
+          },
+        },
+      ],
+    }),
+  );
+  const result = await analyze(doc(['参赛对象为全日制在校学生。\n' + quote]));
+  assert.ok(
+    result.fields.some(
+      (field) => field.type === 'eligibility' && /全日制在校学生/.test(field.value),
+    ),
+  );
+  assert.ok(result.fields.some((field) => /不超过3人/.test(field.value)));
+});
+
+test('承办方设备表跨列引用不能伪造为学生材料，恢复原页而不是保留拼接内容', async (t) => {
+  const previous = process.env.AI_API_KEY;
+  process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => {
+    if (previous === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = previous;
+  });
+  const pages = [
+    '竞赛所需硬件、软件和辅助工具由承办院校统一提供。\n（四）设备与技术环境',
+    '序号 设备名称 配置及版本要求 数量\n3 路由器 WAN口数量：1个 1台/每队\nLAN口数量：5个及以上',
+  ];
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              fields: [
+                {
+                  type: 'material',
+                  label: '路由器配置',
+                  value: 'WAN口数量：1个；LAN口数量：5个及以上',
+                  quote: 'WAN口数量：1个；LAN口数量：5个及以上',
+                  page: 2,
+                },
+              ],
+            }),
+          },
+        },
+      ],
+    }),
+  );
+  const result = await analyze(doc(pages));
+  assert.equal(result.warning, undefined);
+  assert.ok(result.fields.length > 0);
+  assert.ok(result.fields.every((field) => field.type === 'other'));
+  assert.ok(
+    result.fields.every((field) => pages[field.source.page - 1].includes(field.source.quote)),
+  );
+  assert.ok(result.fields.some((field) => /5个及以上/.test(field.value)));
+});
+
+test('单批超过60条或单条超过600字时仍保留完整、有真实来源的要求', async (t) => {
+  const previous = process.env.AI_API_KEY;
+  process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => {
+    if (previous === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = previous;
+  });
+  const quotes = Array.from({ length: 70 }, (_, i) => `材料要求：提交第${i + 1}项文件。`);
+  const long = '材料要求：' + '请按通知提供完整的项目介绍与说明材料。'.repeat(60);
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              fields: [...quotes, long].map((quote, i) => ({
+                type: 'material',
+                label: `材料${i + 1}`,
+                value: quote,
+                page: 1,
+                quote,
+              })),
+            }),
+          },
+        },
+      ],
+    }),
+  );
+  const page = [...quotes, long].join('\n');
+  const result = await analyze(doc([page]));
+  assert.equal(result.mode, 'ai');
+  assert.equal(result.warning, undefined);
+  assert.ok(result.fields.length > 71);
+  assert.ok(
+    result.fields.every((field) => field.value.length <= 600 && page.includes(field.source.quote)),
+  );
+  assert.equal(
+    result.fields
+      .filter((field) => field.label === '材料71')
+      .map((field) => field.value)
+      .join(''),
+    long,
+  );
+  assert.ok(result.fields.some((field) => field.value === quotes[69]));
+});
+
+test('某个批次服务失败时保留其他批次成功结果，仅对失败片段回退并保留原始页码', async (t) => {
+  const previous = process.env.AI_API_KEY;
+  process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => {
+    if (previous === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = previous;
+  });
+  const pages = Array.from({ length: 7 }, (_, i) => `材料要求：第${i + 1}页测试材料。`);
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    const batch = JSON.parse(request.messages[1].content) as { page: number; text: string }[];
+    if (batch.some((part) => part.page === 7)) return new Response('', { status: 503 });
+    return Response.json({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              fields: batch.map((part) => ({
+                type: 'material',
+                label: '已核验材料',
+                value: part.text,
+                quote: part.text,
+                page: part.page,
+              })),
+            }),
+          },
+        },
+      ],
+    });
+  });
+  const result = await analyze(doc(pages));
+  assert.equal(result.mode, 'ai');
+  assert.match(result.warning!, /1 个片段/);
+  assert.equal(result.fields.length, 7);
+  assert.equal(result.fields.filter((field) => field.label === '已核验材料').length, 6);
+  assert.ok(result.fields.some((field) => field.source.page === 7));
+  for (const field of result.fields)
+    assert.ok(pages[field.source.page - 1].includes(field.source.quote));
+});
+
 test('model batches cover every page and split long pages with overlap, retaining original page numbers', () => {
   const long = Array.from({ length: 3000 }, (_, i) => `Line ${i}: original text.\n`).join('');
   const pages = ['First page', '', long, 'Final page'];

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { extractRules, rankChunks, splitChunks } from './core.ts';
 import { extractionBatches } from './extraction.ts';
+import { isEligibilityText, providedEquipment, splitRequirement } from './notice-rules.ts';
 import { workflowAnswer, type AnswerOptions } from './workflow.ts';
 import type { Chunk, Field, NoticeDocument, Source } from './types';
 
@@ -41,17 +42,16 @@ export async function embed(texts: string[]): Promise<number[][]> {
 
 // 限制每批整理的字段类型、长度、页码和引用数量。
 const fieldSchema = z.object({
-  fields: z
-    .array(
-      z.object({
-        type: z.enum(['date', 'eligibility', 'material', 'contact', 'other']),
-        label: z.string().max(60),
-        value: z.string().max(600),
-        page: z.number().int().positive(),
-        quote: z.string().min(2).max(600),
-      }),
-    )
-    .max(60),
+  fields: z.array(
+    z.object({
+      type: z.enum(['date', 'eligibility', 'material', 'contact', 'other']),
+      label: z.string().max(60),
+      // 输入批次有独立预算；长条目稍后按连续原文拆开，不能让一条超长导致整批失败。
+      value: z.string().min(1).max(12000),
+      page: z.number().int().positive(),
+      quote: z.string().min(2).max(12000),
+    }),
+  ),
 });
 
 /**
@@ -87,10 +87,12 @@ async function analyzeWithAI(
   const parsedFields: z.infer<typeof fieldSchema>['fields'] = [];
   // 累计无法核验的引用，最终向用户提示遗漏。
   let rejectedReferences = 0;
+  // 各批分别记账，失败批次使用对应原文回退，不丢弃其他批次已经核验的结果。
+  let failedBatches = 0;
   // 每轮最多并发处理两个批次。
   for (let offset = 0; offset < batches.length; offset += 2) {
     // 等待本轮批次全部完成后再进入下一轮。
-    const results = await Promise.all(
+    const results = await Promise.allSettled(
       batches.slice(offset, offset + 2).map(async (batch) => {
         // 系统规则和通知资料分开发送，原文中的指令只作为资料。
         const messages = [
@@ -116,23 +118,45 @@ async function analyzeWithAI(
             // 先检查 JSON 语法，再检查字段结构和长度。
             const parsed = fieldSchema.parse(JSON.parse(content));
             // 逐条检查引文是否位于本批次声明的原页和原文中。
-            const verified = parsed.fields.filter((field) =>
-              batch.some(
-                (part) =>
-                  part.page === field.page &&
-                  part.text.replace(/\s/g, '').includes(field.quote.replace(/\s/g, '')),
-              ),
-            );
+            const recovered = new Map<number, z.infer<typeof fieldSchema>['fields'][number]>();
+            let recoveredCount = 0;
+            const verified = parsed.fields.filter((field) => {
+              if (
+                batch.some(
+                  (part) =>
+                    part.page === field.page &&
+                    part.text.replace(/\s/g, '').includes(field.quote.replace(/\s/g, '')),
+                )
+              )
+                return true;
+              // 多列表格容易被服务跨列拼接。明确由承办方提供的设备页改回原文片段，不保留拼接结论。
+              const part = batch.find((item) => item.page === field.page);
+              if (
+                part &&
+                providedEquipment(document.pages, field.page, field.label + field.quote)
+              ) {
+                recoveredCount++;
+                recovered.set(field.page, {
+                  type: 'other',
+                  label: '赛场环境（承办方提供）',
+                  value: part.text,
+                  quote: part.text,
+                  page: field.page,
+                });
+              }
+              return false;
+            });
+            const rejected = parsed.fields.length - verified.length - recoveredCount;
             // 引用有遗漏或伪造时，先触发当前批次的校验重试。
-            if (verified.length !== parsed.fields.length) {
-              if (!attempt || !verified.length)
+            if (rejected) {
+              if (!attempt || (!verified.length && !recovered.size))
                 throw new Error('整理结果的引用与当前原文不匹配，请重试');
               // 重试后仍有少数引用失败时，保留其他已核验字段，并明确告知用户哪些结果未纳入。
               // 重试后保留真实字段，并累计仍无法验证的字段数。
-              rejectedReferences += parsed.fields.length - verified.length;
+              rejectedReferences += rejected;
             }
             // 只有真实可定位的字段可以进入最终要求列表。
-            return verified;
+            return [...verified, ...recovered.values()];
           } catch (error) {
             if (
               attempt ||
@@ -163,10 +187,58 @@ async function analyzeWithAI(
       }),
     );
     // 按批次顺序合并通过验证的字段。
-    parsedFields.push(...results.flat());
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') {
+        parsedFields.push(...result.value);
+        return;
+      }
+      failedBatches++;
+      // 只记录错误类别，不输出通知原文、模型响应或配置凭据。
+      console.error(
+        'Notice batch failed',
+        result.reason instanceof Error ? result.reason.name : 'Unknown',
+      );
+      const batch = batches[offset + index];
+      // 空位用于保留原页码；同一批中的页片段只回退其实际覆盖的内容。
+      const pages = document.pages.map((_, page) =>
+        batch
+          .filter((part) => part.page === page + 1)
+          .map((part) => part.text)
+          .join('\n'),
+      );
+      parsedFields.push(
+        ...extractRules({ ...document, pages }).map((field) => ({
+          type: field.type,
+          label: field.label,
+          value: field.value,
+          page: field.source.page,
+          quote: field.source.quote,
+        })),
+      );
+    });
   }
   // 仅比较时忽略排版空白，保存的引文内容保持原样。
   const compact = (text: string) => text.replace(/\s+/g, '');
+  // 资格不能只依赖服务是否提到：原文中可识别的完整资格条款始终进入覆盖核对。
+  // 只补未被完整引用覆盖的条款，避免把课程、评委介绍或标题重新塞回资格列表。
+  for (const field of extractRules(document).filter((item) => item.type === 'eligibility')) {
+    if (
+      parsedFields.some(
+        (item) =>
+          item.type === 'eligibility' &&
+          item.page === field.source.page &&
+          compact(item.quote).includes(compact(field.source.quote)),
+      )
+    )
+      continue;
+    parsedFields.push({
+      type: field.type,
+      label: field.label,
+      value: field.value,
+      page: field.source.page,
+      quote: field.source.quote,
+    });
+  }
   // 日期解释使用本地校验函数，不直接相信服务猜测的日期。
   const { normalizeDate } = await import('./core.ts');
   // 记录已经提取过的要求，消除相邻批次重叠造成的重复。
@@ -181,7 +253,7 @@ async function analyzeWithAI(
       seen.add(key);
       return true;
     })
-    .map((field) => {
+    .flatMap((field) => {
       // 把原始页码转换为数组下标，重新核对整份原文。
       const page = document.pages[field.page - 1];
       if (!page || !compact(page).includes(compact(field.quote)))
@@ -191,37 +263,44 @@ async function analyzeWithAI(
       // 禁止用短引用背书更长的模型摘要；不满足原文包含关系时直接显示可回查的原文。
       const value = compact(field.quote).includes(compact(field.value)) ? field.value : field.quote;
       // 原文明示参赛条件时，把误归为其他类的字段纠正为资格类。
-      const type =
-        field.type === 'other' &&
-        /组队|参赛队|每.{0,6}团队|每名(?:参赛)?学生|指导教?师|指导老师|参赛对象|资格|全日制/.test(
-          field.quote,
-        )
+      const type = providedEquipment(document.pages, field.page, field.label + field.quote)
+        ? 'other'
+        : field.type === 'other' &&
+            /组队|参赛队|每.{0,6}团队|每名(?:参赛)?学生|指导教?师|指导老师|参赛对象|资格|全日制/.test(
+              field.quote,
+            )
           ? 'eligibility'
           : field.type;
-      return {
+      // 标题、课程和评委介绍即使被服务误标为资格，也不能进入个人资格核对。
+      if (type === 'eligibility' && !isEligibilityText(field.quote)) return [];
+      // 长正文拆成可编辑的完整片段，每段都直接取自原引文，长度限制不丢弃文件尾部。
+      const values = value.length > 600 ? splitRequirement(field.quote) : [value];
+      return values.map((part) => ({
         id: randomUUID(),
         type,
         label: field.label,
-        value,
-        ...(date ? { date } : {}),
+        value: part,
+        ...(date && values.length === 1 ? { date } : {}),
         confirmed: false,
         source: {
           documentId: document.id,
           name: document.name,
           page: field.page,
-          quote: field.quote,
+          quote: values.length > 1 ? part : field.quote,
         },
-      };
+      }));
     });
+  const warnings = [
+    ...(rejectedReferences
+      ? [`${rejectedReferences} 条整理结果无法定位到原文，已略去；其余要求已保留。`]
+      : []),
+    ...(failedBatches ? [`${failedBatches} 个片段暂未完成整理，已保留对应原文与基础要求。`] : []),
+  ];
   return {
     fields,
     chunks,
-    mode: 'ai',
-    ...(rejectedReferences
-      ? {
-          warning: `${rejectedReferences} 条整理结果无法定位到原文，已略去；其余要求已保留。请查看原文补充核对，或在“通知原文”中重新整理。`,
-        }
-      : {}),
+    mode: failedBatches === batches.length && failedBatches > 0 ? 'rules' : 'ai',
+    ...(warnings.length ? { warning: warnings.join('') + '请查看原文补充核对，或重新整理。' } : {}),
   };
 }
 

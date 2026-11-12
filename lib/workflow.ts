@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { chatRequest, completion, streamedJson } from './llm.ts';
 import { checkEligibility, emptyProfile } from './eligibility.ts';
 import { draftTasks, rankChunks } from './core.ts';
+import { conflictingDates, dateConflictKey } from './notice-rules.ts';
 import type {
   Chunk,
   Field,
@@ -236,17 +237,21 @@ export async function workflowAnswer(
             : [];
         });
       // 按日期标签分组，报名、提交和评审独立比较。
-      const groups = new Map<string, typeof dates>();
-      // 相同用途的时间归到同一比较组。
-      for (const date of dates) groups.set(date.label, [...(groups.get(date.label) || []), date]);
-      // 同类节点出现多个明确日期时提示冲突。
-      const conflicts = [...groups.entries()]
-        .filter(([, values]) => new Set(values.map((value) => value.date).filter(Boolean)).size > 1)
-        .map(([label, values]) => ({
-          label,
-          values,
-          resolution: '存在不同日期，须结合原文核对，不能自动采用其中一个',
-        }));
+      const conflicting = conflictingDates(options.fields);
+      // 页面与问答使用同一个赛段、事件和日期精度判断，不能互相给出矛盾提示。
+      const keys = [...new Set(conflicting.map(dateConflictKey))];
+      const conflicts = keys.map((key) => ({
+        label: conflicting.find((field) => dateConflictKey(field) === key)!.label,
+        values: conflicting
+          .filter((field) => dateConflictKey(field) === key)
+          .map((field) => ({
+            label: field.label,
+            value: field.value,
+            date: field.date,
+            number: reference(field.source),
+          })),
+        resolution: '同赛段同一时间节点存在不同日期，须结合原文核对，不能自动采用其中一个',
+      }));
       return { dates, conflicts, uncertain: dates.filter((date) => !date.date) };
     }
     // 行动工具只返回待确认草稿，不写清单也不执行报名。

@@ -264,6 +264,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
           };
           // 整理要求并生成检索片段，外部服务异常时保留基础提取和警告。
           const analysis = await analyze(document);
+          document.analysisWarning = analysis.warning;
           // 通过事务把通知、要求和索引一起写入当前用户事项。
           const updated = await mutateWorkspace(id, async (current) => {
             // 加锁后再次检查数量，防止并发导入绕过五份限制。
@@ -275,7 +276,11 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
             // 保存此次实际处理方式，不伪装服务成功。
             current.extractionMode = analysis.mode;
             // 保留整理不完整提示，后续资格核对不能据此声称整体符合。
-            current.analysisWarning = 'warning' in analysis ? analysis.warning : undefined;
+            current.analysisWarning =
+              current.documents
+                .map((doc) => doc.analysisWarning)
+                .filter(Boolean)
+                .join('') || undefined;
             // 读取当前事项旧索引，其他用户或事项片段不会参与。
             const previous = await getChunks(id);
             // 只替换当前文档索引，保留同事项其他通知的片段。
@@ -339,8 +344,14 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
             ];
             // 保存此次实际处理方式，不伪装服务成功。
             current.extractionMode = analysis.mode;
-            // 更新警告状态，成功补全后可以清除旧警告。
-            current.analysisWarning = analysis.warning;
+            // 只更新本次通知状态，再汇总所有文档，不能清掉其他通知仍存在的警告。
+            const updatedDocument = current.documents.find((doc) => doc.id === itemId);
+            if (updatedDocument) updatedDocument.analysisWarning = analysis.warning;
+            current.analysisWarning =
+              current.documents
+                .map((doc) => doc.analysisWarning)
+                .filter(Boolean)
+                .join('') || undefined;
             // 问答和重新整理的索引都固定取当前用户当前事项。
             const chunks = await getChunks(id);
             // 只替换当前文档索引，保留同事项其他通知的片段。

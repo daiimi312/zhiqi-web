@@ -1,4 +1,5 @@
 import { retrieve } from './retrieval.ts';
+import { isEligibilityText, noticeStatements } from './notice-rules.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Chunk, Field, NoticeDocument, Task } from './types.ts';
 
@@ -65,14 +66,20 @@ export function normalizeDate(text: string): string | undefined {
  * 依据当前原文片段标记时间用途，不把报名、材料提交和评审当成同一个节点。
  */
 export function classifyDate(text: string) {
+  // 同一份通知的不同赛段和开始、截止节点分开命名，不能按同一日期事件比较。
+  const stage = text.match(/院校赛|校内赛|校赛|初赛|省赛|国赛|决赛|复赛/)?.[0] || '';
+  const prefix = stage ? `${stage} · ` : '';
   // 先区分报名节点，避免与材料提交混在同一个任务里。
-  if (/报名/.test(text)) return '报名截止';
+  if (/报名/.test(text))
+    return (
+      prefix + (/开始|开启|启动/.test(text) && !/截止|结束/.test(text) ? '报名开始' : '报名截止')
+    );
   // 材料交付相关时间使用独立标签。
-  if (/提交|交稿|交付|材料.*截止/.test(text)) return '材料提交截止';
+  if (/提交|交稿|交付|材料.*截止/.test(text)) return prefix + '材料提交截止';
   // 评审节点单独显示，不能当成报名截止。
-  if (/评审|评选/.test(text)) return '评审时间';
+  if (/评审|评选/.test(text)) return prefix + '评审时间';
   // 比赛、讲座等实际活动日期使用活动时间标签。
-  if (/比赛|活动|讲座|考试/.test(text)) return '活动时间';
+  if (/比赛|活动|讲座|考试/.test(text)) return prefix + '活动时间';
   // 无法确定具体用途时使用中性标签，不推断成截止时间。
   return '时间节点';
 }
@@ -123,10 +130,7 @@ export function extractRules(document: NoticeDocument): Field[] {
   // 逐页处理规则提取，输出引用继续使用原始页码。
   document.pages.forEach((page, index) => {
     // 按换行或分号拆成候选要求，去掉空白行。
-    const lines = page
-      .split(/[\n；;]/)
-      .map((line) => line.trim())
-      .filter(Boolean);
+    const lines = noticeStatements(page);
     // 逐条判断候选行属于日期、资格、材料还是联系信息。
     for (const line of lines) {
       // 未命中规则前保持未分类，不能默认当作资格条件。
@@ -141,7 +145,7 @@ export function extractRules(document: NoticeDocument): Field[] {
       ) {
         type = 'date';
         label = classifyDate(line);
-      } else if (/对象|资格|全日制|在校|年级|专业|同校|组队|学生组成/.test(line)) {
+      } else if (isEligibilityText(line)) {
         type = 'eligibility';
         label = '参与条件';
       } else if (/材料|文档|视频|仓库|PDF|MP4|页数|分钟|README|证明|简历|申请表/.test(line)) {
