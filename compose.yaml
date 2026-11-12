@@ -1,0 +1,87 @@
+# 网站与数据库分别运行；未声明数据库端口映射，只允许容器网络访问。
+services:
+  app:
+    image: zhiqi:${ZHIQI_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    ports:
+      - '${BIND_HOST:-127.0.0.1}:${APP_PORT:-3000}:3000'
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: '3306'
+      MYSQL_DATABASE: zhiqi
+      MYSQL_USER: zhiqi
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先运行 node scripts/docker-config.mjs}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?请先生成容器环境配置}
+      # 正式容器不开放开发免验证注册；首位部署账号走一次性初始化。
+      ALLOW_UNVERIFIED_REGISTRATION: '0'
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      SMTP_PROVIDER: ${SMTP_PROVIDER:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_AUTH_TYPE: ${SMTP_AUTH_TYPE:-password}
+      SMTP_OAUTH2_ACCESS_TOKEN: ${SMTP_OAUTH2_ACCESS_TOKEN:-}
+      SMTP_OAUTH2_CLIENT_ID: ${SMTP_OAUTH2_CLIENT_ID:-}
+      SMTP_OAUTH2_CLIENT_SECRET: ${SMTP_OAUTH2_CLIENT_SECRET:-}
+      SMTP_OAUTH2_REFRESH_TOKEN: ${SMTP_OAUTH2_REFRESH_TOKEN:-}
+      SMTP_OAUTH2_TOKEN_URL: ${SMTP_OAUTH2_TOKEN_URL:-}
+    volumes:
+      - uploads:/app/.data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: zhiqi
+      MYSQL_USER: zhiqi
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先生成容器环境配置}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请先生成容器环境配置}
+    command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_unicode_ci']
+    volumes:
+      - mysql:/var/lib/mysql
+    # 使用应用账号实际查询已创建的数据库，避免临时初始化进程被误判为就绪。
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h127.0.0.1 -u"$$MYSQL_USER" "$$MYSQL_DATABASE" -e ''SELECT 1'' >/dev/null 2>&1',
+        ]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'
+
+# 更新和删除容器不删除业务数据；两份卷与数据加密密钥需要一起备份。
+volumes:
+  uploads:
+  mysql:

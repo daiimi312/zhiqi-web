@@ -21,6 +21,8 @@ npm run dev
 
 ## 提交和发布
 
+Docker 打包及独立 MySQL 部署见 [Docker 部署](docs/Docker部署.md)。
+
 已经配置私有远端 `deploy`，地址为 `deploy-server:/srv/git/example-app.git`。SSH 专用密钥位于本机 `~/.ssh/id_ed25519_zhiqi_deploy`，不放入项目。
 
 ```bash

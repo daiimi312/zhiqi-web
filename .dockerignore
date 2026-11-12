@@ -1,0 +1,19 @@
+# 默认不发送任何文件，逐项开放构建输入，防止本地配置和业务数据进入上下文。
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!next.config.ts
+!tsconfig.json
+!app/
+!app/**
+!lib/
+!lib/**
+!scripts/
+!scripts/setup.mjs
+!scripts/check-mail.mjs
+!deploy/
+!deploy/container.mjs
+# macOS 元数据没有构建用途，即使位于源码目录也排除。
+**/.DS_Store
+**/._*
