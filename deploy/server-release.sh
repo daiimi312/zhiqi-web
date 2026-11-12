@@ -2,7 +2,7 @@
 # 安装路径 /usr/local/sbin/deploy-server-revision，文件和上级目录只能由 root 写入。
 # Git 用户只提交 SHA，安装依赖、检查和构建均降权为应用用户执行。
 set -euo pipefail
-export PATH=/opt/node-v24.16.0-linux-x64/bin:/usr/bin:/bin
+export PATH=/opt/node-v24.16.0-linux-x64/bin:/usr/sbin:/usr/bin:/sbin:/bin
 repo=/srv/git/example-app.git
 app=/opt/example-app
 node=/opt/node-v24.16.0-linux-x64/bin/node
