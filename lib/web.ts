@@ -37,13 +37,19 @@ export function webpageUrl(input: string) {
 export function extractWebText(html: string) {
   const $ = load(html);
   const title = $('title').first().text().trim().replace(/\s+/g, ' ').slice(0, 160);
-  $('script, style, noscript, template, svg, canvas, iframe, nav, header, footer, aside, form, button, [hidden], [aria-hidden="true"]').remove();
+  const contentSelector = '#js_content, .v_news_content, .TRS_Editor, [id^="vsb_content"], .wp_articlecontent, .article-content, .news-content, .notice-content, .subArticleCon';
+  // 部分高校把正文嵌在 form 或 aside 中；保留正文容器，仅移除交互控件和无正文的导航区。
+  $('script, style, noscript, template, svg, canvas, iframe, input, select, textarea, button, [hidden], [aria-hidden="true"]').remove();
+  $('nav, header, footer, aside, form').each((_, element) => {
+    if (!$(element).is(contentSelector) && !$(element).find(contentSelector).length) $(element).remove();
+  });
   $('[style]').each((_, element) => {
     if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test($(element).attr('style') || '')) $(element).remove();
   });
-  let root = $('article, main, [role="main"], #js_content, .v_news_content, .TRS_Editor, #vsb_content, .wp_articlecontent, .article-content, .news-content, .notice-content')
+  const candidates = (selector: string) => $(selector)
     .toArray().map(element => $(element)).filter(element => element.text().trim().length >= 80)
     .sort((a, b) => b.text().length - a.text().length)[0];
+  let root = candidates(contentSelector) || candidates('article, main, [role="main"]');
   root ||= $('body');
   const linked = root.find('a').text().replace(/\s/g, '').length;
   const total = root.text().replace(/\s/g, '').length;

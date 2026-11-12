@@ -72,7 +72,7 @@ export function evaluateEligibility(raw: unknown, workspace: EligibilityWorkspac
   const parsed = eligibilitySchema.parse(raw);
   const groups = parsed.groups.map(group => ({ label: group.label, checks: group.conditions.map(condition => {
     const document = workspace.documents.find(doc => doc.id === condition.documentId);
-    if (!document?.pages[condition.page - 1]?.includes(condition.quote)) throw new Error('资格条件引用与当前事项原文不一致');
+    if (!document?.pages[condition.page - 1] || !compact(document.pages[condition.page - 1]).includes(compact(condition.quote))) throw new Error('资格条件引用与当前事项原文不一致');
     const result = evaluate(condition, profile); result.source.name = document.name; return result;
   }) }));
   // 模型漏掉的已提取资格要求必须列入人工确认，不能无声遗漏后给出整体通过。

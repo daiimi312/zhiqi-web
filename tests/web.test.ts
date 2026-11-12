@@ -11,6 +11,13 @@ import { publicAddress, webpageUrl, extractWebText, readWebPage } from '../lib/w
 const notice = '校园创新展示报名通知。报名截止时间为2026年12月10日18:00。参赛对象为全日制本科生。报名材料包括报名表、项目说明书与三分钟演示视频。每队最多四人，请在截止时间之前提交完整材料，逾期不再受理。';
 const html = `<html><head><title>创新展示通知</title></head><body><nav>网站导航</nav><main><h1>创新展示通知</h1><p>${notice}</p></main><footer>广告</footer></body></html>`;
 
+test('高校 form、aside 容器保留正文，优先选择文章区而非栏目导航', () => {
+  for (const wrapper of ['form', 'aside']) {
+    const result = extractWebText(`<body><article><nav>${'导航'.repeat(100)}</nav><${wrapper}><div class="subArticleCon"><p>${notice}</p><input value="不应读取" /></div></${wrapper}></article></body>`);
+    assert.ok(result.text.includes(notice)); assert.ok(!result.text.includes('导航')); assert.ok(!result.text.includes('不应读取'));
+  }
+});
+
 type Fixture = { status?: number; headers?: Record<string, string>; body?: Buffer | string };
 function network(fixtures: Fixture[], addresses = [{ address: '8.8.8.8', family: 4 }]) {
   const connections: { url: URL; options: RequestOptions }[] = [];
