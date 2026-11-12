@@ -1,15 +1,13 @@
 // 对已保存的验收结果计算覆盖率，输出报告摘要；不读取服务端密钥或用户账号文件。
 import { readFile, writeFile } from 'node:fs/promises';
-// 输入是已保存验收结果，输出是汇总报告路径。
-const [resultsFile, outputFile] = process.argv.slice(2);
-if (!resultsFile || !outputFile)
-  throw new Error('用法：node scripts/evaluate-acceptance.mjs 结果.json 输出.json');
+// 结果、报告路径和人工标注均由调用方指定，不依赖仓库中的历史验收文档。
+const [resultsFile, outputFile, goldFile] = process.argv.slice(2);
+if (!resultsFile || !outputFile || !goldFile)
+  throw new Error('用法：node scripts/evaluate-acceptance.mjs 结果.json 输出.json 标注.json');
 // 只读取指定结果文件，不连接正式站数据库。
 const results = JSON.parse(await readFile(resultsFile, 'utf8'));
 // 人工标注的关键事实作为覆盖检查基准。
-const gold = JSON.parse(
-  await readFile(new URL('../docs/acceptance-20261112/gold.json', import.meta.url), 'utf8'),
-);
+const gold = JSON.parse(await readFile(goldFile, 'utf8'));
 // 比较时忽略排版空白和英文大小写。
 const compact = (value) => String(value).replace(/\s/g, '').toLowerCase();
 // 分别收集样本概况和引用抽检记录。
