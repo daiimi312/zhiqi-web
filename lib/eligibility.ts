@@ -100,8 +100,7 @@ function groupSources(workspace: EligibilityWorkspace) {
 const proceduralGroupRule = (quote: string) => /组别/.test(quote) && /未按规定|未按要求|未正确|必须严格|严格按规则|严格依据|组别选择要求/.test(quote) && !/本科|专科|高职|研究生|985|211|年级|专业|人数|指导/.test(quote);
 export function evaluateEligibility(raw: unknown, workspace: EligibilityWorkspace, profile: PersonalProfile, mode: 'ai' | 'rules' = 'ai'): EligibilityResult {
   const parsed = eligibilitySchema.parse(raw);
-  const sourceText = groupSources(workspace).map(source => compact(source.quote)).join('\n');
-  if (parsed.groups.length > 1 && parsed.groups.some(group => !sourceText.includes(compact(group.label)))) throw new Error('分组名称与当前事项原文不一致');
+  if (parsed.groups.length > 1 && parsed.groups.some(group => !workspace.documents.some(document => document.pages.some(page => compact(page).includes(compact(group.label)))))) throw new Error('分组名称与当前事项原文不一致');
   const verify = (condition: Condition) => {
     const document = workspace.documents.find(doc => doc.id === condition.documentId);
     if (!document?.pages[condition.page - 1] || !compact(document.pages[condition.page - 1]).includes(compact(condition.quote))) throw new Error('资格条件引用与当前事项原文不一致');
