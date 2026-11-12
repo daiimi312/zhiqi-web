@@ -805,6 +805,8 @@ export function evaluateEligibility(
             check.status,
             check.source.documentId,
             check.source.page,
+            // 人工条件的要求文案可能相同，仍须按条件名称和真实引文区分，不能丢失独立限制。
+            check.status === 'review' ? [check.label, compact(check.source.quote)] : null,
           ]),
           check,
         ]),

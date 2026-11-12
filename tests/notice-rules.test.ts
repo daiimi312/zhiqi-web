@@ -161,6 +161,37 @@ test('教师身份、既往金奖与院校地区缺少证明时不被遗漏，�
   assert.equal(school.status, 'review');
 });
 
+test('不同人工条款即使文案同为按原文确认，也不能被去重合并', () => {
+  const clauses = [
+    '指导教师须为本校专任教师。',
+    '获得争夺赛金奖的学生不再参加比赛。',
+    '参赛学校不得以往年获奖项目参加比赛。',
+  ];
+  const doc = document([clauses.join('')]);
+  const result = evaluateEligibility(
+    {
+      groups: [
+        {
+          label: '参赛选手',
+          conditions: clauses.map((quote, i) => ({
+            label: `独立限制${i}`,
+            dimension: 'other',
+            operator: 'review',
+            values: [],
+            documentId: doc.id,
+            page: 1,
+            quote,
+          })),
+        },
+      ],
+    },
+    { documents: [doc], fields: [] },
+    emptyProfile(),
+  );
+  assert.equal(result.groups[0].checks.length, 3);
+  assert.equal(new Set(result.groups[0].checks.map((check) => check.source.quote)).size, 3);
+});
+
 test('时间冲突区分赛段、开始与截止、泛化事件和日期精度，并保留真实冲突', () => {
   assert.equal(
     conflictingDates([
