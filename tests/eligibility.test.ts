@@ -91,6 +91,12 @@ test('分组表漏提取时仍从原文读取 A/B/C，并按默认适用对象�
   assert.equal(result.mode, 'ai'); assert.equal(result.selection?.label, 'C组'); assert.equal(result.status, 'match');
   assert.equal(result.groups.length, 1); assert.ok(result.groups[0].checks.every(check => check.source.quote === college));
   assert.throws(() => evaluateEligibility({ groups: [{ ...raw.groups[1], label: '本科组' }, { ...raw.groups[2], label: '高职组' }] }, w, profile), /分组名称/);
+  const common = '面向全国所有全日制高等院校（含高职高专）在校学生开放报名。', team = '每支参赛队由1-3名来自同一所学校的学生组成。', advisor = '每队可配备不超过2名指导老师。';
+  const complete = { documents: [{ ...document, pages: [notice + '\n' + [common, team, advisor].join('\n')] }], fields: [...w.fields, ...[common, team, advisor].map(quote => ({ ...fields[0], value: quote, source: { ...fields[0].source, quote } }))] };
+  const completeRaw = structuredClone(raw);
+  completeRaw.groups[2].conditions.push(condition('studyMode', ['全日制'], common), condition('enrollment', ['在校'], common), condition('teamSize', [1], team, 'min'), condition('teamSize', [3], team, 'max'), condition('sameSchool', ['true'], team), condition('advisorCount', [2], advisor, 'max'));
+  const checked = evaluateEligibility(completeRaw, complete, { ...profile, education: '专科', sameSchool: true });
+  assert.equal(checked.status, 'match'); assert.ok(checked.groups[0].checks.every(check => check.status === 'match'));
 });
 
 test('拒绝伪造来源、跨文档与注入参数，资料和通知变更使旧结论失效', () => {

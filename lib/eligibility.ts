@@ -20,7 +20,7 @@ const conditionSchema = z.object({ label: z.string().min(1).max(100), dimension,
   documentId: z.string().min(1).max(100), page: z.number().int().positive(), quote: z.string().min(2).max(1000),
 }).strict().transform(condition => ({ ...condition, values: condition.values.map(value =>
   // 部分接口把 JSON 数字写为字符串；仅人数维度接受纯数字转换，其他字段保持原类型。
-  (condition.dimension === 'teamSize' || condition.dimension === 'advisorCount') && typeof value === 'string' && /^\d{1,3}$/.test(value) ? Number(value) : value),
+  (condition.dimension === 'teamSize' || condition.dimension === 'advisorCount') && typeof value === 'string' && /^\d{1,3}$/.test(value) ? Number(value) : condition.dimension === 'sameSchool' && value === 'true' ? true : condition.dimension === 'sameSchool' && value === 'false' ? false : value),
 }));
 export const eligibilitySchema = z.object({ groups: z.array(z.object({ label: z.string().min(1).max(100), selectors: z.array(conditionSchema).max(6).optional(), conditions: z.array(conditionSchema).min(1).max(60) }).strict()).min(1).max(8) }).strict();
 type Condition = z.infer<typeof conditionSchema>;
@@ -33,7 +33,7 @@ function sourceSupports(condition: Condition) {
   // 引用正确不等于解释正确。枚举值和人数必须能回到字面依据，否则交给人工确认。
   const aliases: Record<string, RegExp> = { 专科: /专科|高职|高专/, 本科: /本科/, 硕士: /硕士|研究生/, 博士: /博士|研究生/, 在校: /在校|在读|在籍/, 已毕业: /已毕业|毕业生/, 全日制: /全日制/, 非全日制: /非全日制/ };
   if (key === 'studyMode' && values.includes('全日制') && /非全日制/.test(quote)) return false;
-  if (key === 'sameSchool') return /同一学校|同校|不可跨校|不能跨校|不得跨校|允许跨校/.test(quote) && !(values.includes(true) && /允许跨校/.test(quote));
+  if (key === 'sameSchool') return /同一(?:所)?学校|同校|不可跨校|不能跨校|不得跨校|允许跨校/.test(quote) && !(values.includes(true) && /允许跨校/.test(quote));
   if (key === 'teamSize' || key === 'advisorCount') {
     const numbers = quote.replace(/[零一二三四五六七八九]/g, token => String('零一二三四五六七八九'.indexOf(token))).match(/\d+/g)?.map(Number) || [];
     if (!values.every(value => typeof value === 'number' && numbers.includes(value))) return false;
@@ -143,7 +143,8 @@ export function evaluateEligibility(raw: unknown, workspace: EligibilityWorkspac
   const chosen = parsed.groups[selected];
   const chosenKinds = groupKinds.filter(([pattern]) => pattern.test(chosen.label));
   const chosenEducation = selectors[selected].filter(condition => condition.dimension === 'education' && sourceSupports(condition)).flatMap(condition => condition.values.filter(value => typeof value === 'string'));
-  const groups = [{ label: chosen.label, checks: chosen.conditions.filter(condition => !(parsed.groups.length > 1 && proceduralGroupRule(condition.quote))).map(verify) }];
+  const conditions = [...chosen.conditions, ...selectors[selected].filter(selector => !chosen.conditions.some(condition => condition.dimension === selector.dimension && condition.operator === selector.operator && JSON.stringify(condition.values) === JSON.stringify(selector.values)))];
+  const groups = [{ label: chosen.label, checks: conditions.filter(condition => !(parsed.groups.length > 1 && proceduralGroupRule(condition.quote))).map(verify) }];
   // 模型漏掉的已提取资格要求必须列入人工确认，不能无声遗漏后给出整体通过。
   for (const field of workspace.fields.filter(item => item.type === 'eligibility')) {
     if (parsed.groups.length > 1 && proceduralGroupRule(field.source.quote)) continue;
@@ -151,10 +152,18 @@ export function evaluateEligibility(raw: unknown, workspace: EligibilityWorkspac
     const scoped = groupKinds.filter(([pattern]) => pattern.test(field.source.quote));
     if (parsed.groups.length > 1 && chosenKinds.length && scoped.length && !scoped.some(([pattern]) => pattern.test(chosen.label))) continue;
     if (parsed.groups.length > 1 && chosenEducation.length && scoped.length && scoped.every(([, values]) => !values.some(value => chosenEducation.includes(value)))) continue;
-    const required: [string, RegExp][] = [['学历层次', /本科|专科|高职|高专|硕士|博士|研究生/], ['学习形式', /全日制/], ['学籍状态', /在校|在读|在籍/], ['年级', /大[一二三四五]|研[一二三]|博[一二三]/], ['学校', /本校|我校/], ['队伍人数', /(?:队|团队|学生).{0,12}(?:\d|[一二三四五六七八九]).{0,4}(?:人|名)|(?:\d|[一二三四五六七八九]).{0,4}(?:名学生|名队员|人团队)/], ['指导教师人数', /(?:指导教?师|指导老?师).{0,8}(?:\d|[一二三四五六七八九]).{0,3}(?:人|名)|(?:\d|[一二三四五六七八九])名指导/], ['队员是否同校', /同一学校|不可跨校|不能跨校|不得跨校/]];
+    const required: [string, RegExp][] = [['学历层次', /本科|专科|高职|高专|硕士|博士|研究生/], ['学习形式', /全日制/], ['学籍状态', /在校|在读|在籍/], ['年级', /大[一二三四五]|研[一二三]|博[一二三]/], ['学校', /本校|我校/], ['队伍人数', /(?:队|团队|学生).{0,12}(?:\d|[一二三四五六七八九]).{0,4}(?:人|名)|(?:\d|[一二三四五六七八九]).{0,4}(?:名学生|名队员|人团队)/], ['指导教师人数', /(?:指导教?师|指导老?师).{0,8}(?:\d|[一二三四五六七八九]).{0,3}(?:人|名)|(?:\d|[一二三四五六七八九])名指导/], ['队员是否同校', /同一(?:所)?学校|不可跨校|不能跨校|不得跨校/]];
     for (const group of groups) {
+      // 共同对象说明中的学历也用原文再次验证，分组依据不能变成遗漏的“待确认学历”。
+      if (parsed.groups.length > 1 && /高职|专科|本科|研究生/.test(field.source.quote)) {
+        const education = selectors[selected].find(condition => condition.dimension === 'education');
+        if (education) {
+          const check = verify({ ...education, documentId: field.source.documentId, page: field.source.page, quote: field.source.quote });
+          if (check.status === 'match' && !group.checks.some(item => item.field === check.field && item.source.quote === check.source.quote)) group.checks.push(check);
+        }
+      }
       const checks = group.checks.filter(check => check.source.documentId === field.source.documentId && check.source.page === field.source.page && (compact(check.source.quote).includes(compact(field.source.quote)) || compact(field.source.quote).includes(compact(check.source.quote))));
-      const missed = required.filter(([label, expression]) => expression.test(field.source.quote) && !checks.some(check => check.field === label || check.status === 'review')).map(([label]) => label);
+      const missed = required.filter(([label, expression]) => !(label === '队伍人数' && /指导/.test(field.source.quote) && !/学生|队员/.test(field.source.quote)) && expression.test(field.source.quote) && !checks.some(check => check.field === label || check.status === 'review')).map(([label]) => label);
       if (!checks.length || missed.length) group.checks.push({ label: missed.length ? `尚未核对：${missed.join('、')}` : field.label, field: '未覆盖条件', actual: '需核对', expected: field.value, status: 'review', source: field.source });
     }
   }
