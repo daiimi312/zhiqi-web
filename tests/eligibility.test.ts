@@ -16,6 +16,7 @@ test('资格核对区分全部符合、条件不符与缺少信息，不把空�
   assert.equal(run(core, { ...profile, education: '专科' }).status, 'mismatch');
   assert.equal(run(core, emptyProfile()).status, 'missing');
   assert.equal(run([...core, condition('teamSize', [3], '每队不超过3人。', 'max')]).status, 'match');
+  assert.equal(run([...core, condition('teamSize', ['3'], '每队不超过3人。', 'max')]).status, 'match');
   assert.equal(run([...core, condition('teamSize', [3], '每队不超过3人。', 'max')], { ...profile, teamSize: 4 }).status, 'mismatch');
   assert.equal(run([...core, condition('advisorCount', [1], '指导教师至少1名。', 'min')], { ...profile, advisorCount: 0 }).status, 'mismatch');
 });

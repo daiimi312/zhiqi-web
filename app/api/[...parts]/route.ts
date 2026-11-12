@@ -133,6 +133,26 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       return new Response(new Uint8Array(bytes), { headers: { 'Content-Type': doc.mime, 'Cache-Control': 'private, no-store',
         'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(doc.name)}` } });
     }
+    if (action === 'reanalyze' && itemId && method === 'POST') {
+      z.object({}).strict().parse(await request.json());
+      const document = workspace.documents.find(doc => doc.id === itemId);
+      if (!document) throw new Error('通知不存在');
+      const analysis = await analyze(document);
+      return json(await mutateWorkspace(id, async current => {
+        const previous = current.fields.filter(field => field.source.documentId === itemId);
+        const sameSource = (a: typeof previous[number], b: typeof previous[number]) => a.type === b.type && a.source.page === b.source.page && a.source.quote.replace(/\s/g, '') === b.source.quote.replace(/\s/g, '');
+        const replacement = analysis.fields.map(field => {
+          const old = previous.find(item => sameSource(item, field));
+          return old ? old.confirmed ? old : { ...field, id: old.id } : field;
+        });
+        // 重试不能覆盖用户确认的字段，也不能重置已编辑的待办与完成状态。
+        replacement.push(...previous.filter(field => field.confirmed && !replacement.some(item => item.id === field.id)));
+        current.fields = [...current.fields.filter(field => field.source.documentId !== itemId), ...replacement];
+        current.extractionMode = analysis.mode; current.analysisWarning = analysis.warning;
+        const chunks = await getChunks(id);
+        await insertChunks(id, [...chunks.filter(chunk => chunk.documentId !== itemId), ...analysis.chunks]);
+      }));
+    }
     if (action === 'ask' && method === 'POST') {
       const { question } = z.object({ question: z.string().trim().min(2).max(1500) }).parse(await request.json());
       const chunks = await getChunks(id);

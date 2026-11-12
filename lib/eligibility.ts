@@ -18,7 +18,10 @@ const dimension = z.enum(['school', 'major', 'education', 'studyMode', 'enrollme
 const conditionSchema = z.object({ label: z.string().min(1).max(100), dimension,
   operator: z.enum(['one_of', 'equals', 'min', 'max', 'contains_any', 'review']), values: z.array(z.union([z.string().max(120), z.number(), z.boolean()])).max(20),
   documentId: z.string().min(1).max(100), page: z.number().int().positive(), quote: z.string().min(2).max(1000),
-}).strict();
+}).strict().transform(condition => ({ ...condition, values: condition.values.map(value =>
+  // 部分接口把 JSON 数字写为字符串；仅人数维度接受纯数字转换，其他字段保持原类型。
+  (condition.dimension === 'teamSize' || condition.dimension === 'advisorCount') && typeof value === 'string' && /^\d{1,3}$/.test(value) ? Number(value) : value),
+}));
 export const eligibilitySchema = z.object({ groups: z.array(z.object({ label: z.string().min(1).max(100), conditions: z.array(conditionSchema).min(1).max(60) }).strict()).min(1).max(8) }).strict();
 type Condition = z.infer<typeof conditionSchema>;
 export function eligibilityFingerprint(workspace: EligibilityWorkspace, profile: PersonalProfile) {
@@ -38,6 +41,13 @@ function sourceSupports(condition: Condition) {
     if (operator === 'max' && /不少于|至少|不低于/.test(quote) && !/[\d一二三四五六七八九]\s*[-—–至]\s*[\d一二三四五六七八九]/.test(quote)) return false;
     return true;
   }
+  if ((key === 'education' || key === 'grade') && (operator === 'min' || operator === 'max')) {
+    if (operator === 'min' && !/以上|及以上|至少|不低于|不小于/.test(quote)) return false;
+    if (operator === 'max' && !/以下|及以下|至多|不高于|不大于/.test(quote)) return false;
+    // “以上/以下”边界是否包含不明确时不擅自解释，须由用户确认。
+    if (!/含|及以上|及以下|至少|至多|不低于|不高于|不小于|不大于/.test(quote)) return false;
+  }
+  if (key === 'grade') return values.every(value => typeof value === 'string' && (/^[大研博][一二三四五]$/.test(value)) && (quote.includes(value) || new RegExp(`${value[1]}年级`).test(quote)));
   return values.every(value => typeof value === 'string' && (aliases[value]?.test(quote) ?? compact(quote).includes(compact(value))));
 }
 function evaluate(condition: Condition, profile: PersonalProfile): EligibilityCheck {
@@ -56,6 +66,10 @@ function evaluate(condition: Condition, profile: PersonalProfile): EligibilityCh
     if (key === 'education' && typeof values[0] === 'string') {
       const levels: readonly string[] = profileOptions.education;
       const a = levels.indexOf(String(value)), b = levels.indexOf(values[0]);
+      if (a >= 0 && b >= 0) { left = a; right = b; }
+    }
+    if (key === 'grade' && typeof value === 'string' && typeof values[0] === 'string' && value[0] === values[0][0]) {
+      const a = '一二三四五'.indexOf(value[1]), b = '一二三四五'.indexOf(values[0][1]);
       if (a >= 0 && b >= 0) { left = a; right = b; }
     }
     if (left !== undefined && right !== undefined) status = (operator === 'min' ? left >= right : left <= right) ? 'match' : 'mismatch';

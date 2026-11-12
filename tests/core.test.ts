@@ -1,5 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+
+test('中文时刻与24点保留精度，日期和时间区间留待确认', () => {
+  assert.equal(normalizeDate('提交：2025年9月26日上午9点'), '2025-09-26T09:00:00+08:00');
+  assert.equal(normalizeDate('提交：2025年9月26日下午5时30分'), '2025-09-26T17:30:00+08:00');
+  assert.equal(normalizeDate('提交：2025年9月26日下午17:00'), '2025-09-26T17:00:00+08:00');
+  assert.equal(normalizeDate('报名：2026年10月28日24：00'), '2026-10-29T00:00:00+08:00');
+  for (const value of ['2026年11月17日-12月16日', '2026年9月10日18时至9月13日20时', '2025年11月12日上午9：30-11：00', '明天17:00前', '2026年10月28日24:01']) assert.equal(normalizeDate(value), undefined, value);
+});
 import { normalizeDate, extractRules, draftTasks, calendar, rankChunks, splitChunks } from '../lib/core.ts';
 import type { NoticeDocument, Task } from '../lib/types.ts';
 
