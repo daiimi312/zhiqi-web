@@ -57,6 +57,13 @@ const tabs: { id: Tab; name: string }[] = [
   { id: 'documents', name: '通知原文' },
   { id: 'chat', name: '问知期' },
 ];
+// 顶部路径与侧栏共用栏目名称，避免内容已切换但路径仍显示工作台。
+const navigationLabels: Record<Tab, string> = {
+  overview: '我的工作台',
+  tasks: '行动清单',
+  documents: '通知资料',
+  chat: '通知问答',
+};
 // 日期只格式化原有精度，缺失时显示待确认，不补出具体时刻。
 const prettyDate = (date: string) =>
   date
@@ -552,7 +559,7 @@ function WorkspaceHome({
             }}
           >
             <LayoutGrid size={17} />
-            我的工作台
+            {navigationLabels.overview}
             <span className="nav-dot" />
           </button>
           <button
@@ -565,7 +572,8 @@ function WorkspaceHome({
             }}
           >
             <CheckCheck size={17} />
-            行动清单<span className="nav-count">{totalTasks.length}</span>
+            {navigationLabels.tasks}
+            <span className="nav-count">{totalTasks.length}</span>
           </button>
           <button
             className={tab === 'documents' ? 'nav-item active' : 'nav-item'}
@@ -576,7 +584,7 @@ function WorkspaceHome({
             }}
           >
             <FolderOpen size={17} />
-            通知资料
+            {navigationLabels.documents}
           </button>
         </nav>
         <div className="sidebar-section">
@@ -691,7 +699,8 @@ function WorkspaceHome({
             </button>
             <span>工作空间</span>
             <ChevronRight size={13} />
-            <strong>我的工作台</strong>
+            {/* 直接读取当前标签，不单独保存标题状态，所有切换入口都会同步更新路径。 */}
+            <strong aria-current="page">{navigationLabels[tab]}</strong>
           </div>
           <div className="topbar-right">
             <span className="today">{today()}</span>
