@@ -61,7 +61,7 @@ test(
       MIGRATION_BACKUP_DIR: backup,
       LEGACY_OWNER_USERNAME: username,
       LEGACY_OWNER_CONTACT: username + '@example.com',
-      LEGACY_OWNER_PASSWORD: 'Synthetic-migration-password!',
+      LEGACY_OWNER_PASSWORD: 'Test-migration-137!',
     };
     try {
       await run(process.execPath, ['--experimental-strip-types', 'scripts/migrate-mysql.ts'], {
