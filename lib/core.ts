@@ -10,10 +10,10 @@ export function normalizeDate(text: string): string | undefined {
   const value = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
   const parsed = new Date(`${value}T00:00:00Z`);
   if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) return;
-  const tail = text.slice(match.index! + match[0].length);
+  const tail = text.slice(match.index! + match[0].length).replace(/^\s*[（(](?:周|星期)[一二三四五六日天][）)]\s*/, '');
   // 区间不能悄悄变成截止日；缺少单一时刻时保留原文，等待用户选择。
-  if (/^\s*(?:至|到|[-—–~～])\s*\d/.test(tail) || /^\s*(?:上午|下午|晚上|中午|凌晨)?\s*\d{1,2}(?:[:：]\d{2}|[时点](?:\d{1,2}分?)?)\s*(?:至|到|[-—–~～])\s*\d/.test(tail)) return;
-  const time = tail.match(/^\s*(上午|下午|晚上|中午|凌晨)?\s*(\d{1,2})(?:[:：](\d{2})|[时点](?:(\d{1,2})分?)?)/);
+  if (/^\s*(?:至|到|[-—–~～一])\s*\d/.test(tail) || /^\s*(?:上午|下午|晚上|中午|凌晨)?\s*\d{1,2}\s*(?:[:：]\s*\d{2}|[时点](?:\s*\d{1,2}\s*分?)?)\s*(?:至|到|[-—–~～一])\s*\d/.test(tail)) return;
+  const time = tail.match(/^\s*(上午|下午|晚上|中午|凌晨)?\s*(\d{1,2})\s*(?:[:：]\s*(\d{2})|[时点](?:\s*(\d{1,2})\s*分?)?)/);
   if (!time) return value;
   let hour = +time[2]; const minute = +(time[3] || time[4] || 0);
   if (hour > 24 || minute > 59 || (hour === 24 && (minute !== 0 || time[1]))) return;
