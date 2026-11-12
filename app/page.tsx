@@ -92,7 +92,6 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
 
   function update(workspace: Workspace) {
     setWorkspaces(items => [workspace, ...items.filter(item => item.id !== workspace.id)]);
-    setActiveId(workspace.id);
   }
   async function run(label: string, fn: () => Promise<void>) {
     setError(''); setNotice(''); setBusy(label);
@@ -105,6 +104,8 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
     setWorkspaces(items); setActiveId(previous => items.some(item => item.id === previous) ? previous : items[0]?.id || '');
   }
   useEffect(() => { run('正在打开工作台', load); }, []); // Initial load only.
+  // 事项切换时关闭旧原文和编辑器，迟到的写入响应只更新所属事项的数据。
+  useEffect(() => { setSource(undefined); setEditTask(undefined); setEditField(undefined); }, [activeId]);
 
   function openUpload(existing = false) { setAttach(existing); setName(''); setFile(undefined); setText(''); setUrl(''); setUploadMode('file'); setUpload(true); }
   async function importNotice(event: React.FormEvent) {
@@ -122,6 +123,7 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
         else if (uploadMode === 'file' && file) form.set('file', file);
         else { form.set('text', text); form.set('name', name || '粘贴的通知'); }
         update(await api<Workspace>(`workspaces/${id}/documents`, { method: 'POST', body: form }));
+        setActiveId(id);
       } catch (reason) {
         if (createdId) {
           try { const empty = await api<Workspace>(`workspaces/${createdId}`); if (!empty.documents.length) await api(`workspaces/${createdId}`, { method: 'DELETE' }); } catch { /* Preserve data when cleanup cannot be verified. */ }
@@ -146,7 +148,7 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
   function fieldGroup(type: Field['type'], title: string, icon: React.ReactNode) {
     const fields = current?.fields.filter(field => field.type === type) || [];
     if (!fields.length) return null;
-    return <section className="field-group"><div className="section-label">{icon}<h3>{title}</h3><span>{fields.length} 项</span></div>
+    return <section className="field-group" key={type}><div className="section-label">{icon}<h3>{title}</h3><span>{fields.length} 项</span></div>
       {fields.map((field, index) => <article className="field-row" key={field.id}><div className="field-bullet">{String(index + 1).padStart(2, '0')}</div><div className="field-body"><div className="field-title">{field.label}{field.confirmed && <span className="verified"><Check size={11} />已核对</span>}</div><p>{field.value}</p>{sourceButton(field.source)}</div><button className="icon-button edit-control" aria-label={`核对${field.label}`} onClick={() => setEditField({ ...field })}><Pencil size={14} /></button></article>)}
     </section>;
   }
@@ -179,7 +181,7 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
       <div className="content-grid"><div className="primary-column"><div className="area-heading"><h2>事项资料 <span>{workspaces.length.toString().padStart(2, '0')}</span></h2><label className="search-box"><Search size={14} /><input placeholder="查找事项" value={search} onChange={e => setSearch(e.target.value)} aria-label="查找事项" /></label></div>
         {workspaces.length > 0 && <div className="workspace-strip">{workspaces.filter(item => item.title.includes(search)).map(item => <button key={item.id} className={`workspace-chip ${item.id === activeId ? 'selected' : ''}`} onClick={() => { setActiveId(item.id); setSource(undefined); }}><FolderOpen size={14} /><span>{item.title}</span><small>{item.documents.length} 份通知</small></button>)}</div>}
         {!current ? <section className="empty-workspace"><div className="empty-art"><div className="art-paper"><FileText size={35} /><i /><i /><i /></div><span className="art-check"><Check size={20} /></span><span className="art-spark"><Sparkles size={22} /></span></div><h2>还没有通知</h2><p>上传文件、粘贴正文或导入网页链接。</p><button className="button primary" onClick={() => openUpload()}><UploadCloud size={17} />导入第一份通知</button><span className="file-hint">PDF · PNG · JPEG · 文本，单文件最大 20 MB</span></section>
-        : <section className="notice-panel"><div className="notice-heading"><div><div className="notice-meta"><span className="pill">{current.category}</span><span>{current.documents.length} 份关联通知</span></div><h2>{current.title}</h2><p>核对通知要求，生成待办。</p></div><div className="notice-heading-actions"><button className="button secondary small" onClick={generateTasks} disabled={!!busy}><CheckCheck size={15} />生成清单</button><button className="icon-button" aria-label="删除当前事项" onClick={() => { setError(''); setDeleteTarget(current); }}><Trash2 size={16} /></button></div></div>
+        : <section className="notice-panel" key={current.id}><div className="notice-heading"><div><div className="notice-meta"><span className="pill">{current.category}</span><span>{current.documents.length} 份关联通知</span></div><h2>{current.title}</h2><p>核对通知要求，生成待办。</p></div><div className="notice-heading-actions"><button className="button secondary small" onClick={generateTasks} disabled={!!busy}><CheckCheck size={15} />生成清单</button><button className="icon-button" aria-label="删除当前事项" onClick={() => { setError(''); setDeleteTarget(current); }}><Trash2 size={16} /></button></div></div>
           <div className="tabs" role="tablist">{tabs.map(item => <button key={item.id} role="tab" aria-selected={tab === item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.name}{item.id === 'tasks' && current.tasks.length > 0 && <span>{current.tasks.length}</span>}</button>)}</div>
 
           {tab === 'overview' && <div className="panel-body">{current.analysisWarning && <div className="analysis-warning" role="status"><AlertCircle size={16} /><p>{current.analysisWarning}</p></div>}{current.documents.length === 0 ? <div className="small-empty"><UploadCloud size={28} /><p>事项已创建，导入通知后即可整理要求。</p><button className="button secondary" onClick={() => openUpload(true)}>导入通知</button></div> : <>
@@ -208,7 +210,7 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
         </section>}
       </div>
 
-      <aside className="right-column"><section className="timeline-card"><div className="section-heading"><h3><CalendarDays size={17} />重要时间</h3><span>当前事项</span></div>{pendingDates.length ? <div className="timeline">{pendingDates.map((field, index) => <button key={field.id} className="timeline-item" onClick={() => showSource(field.source)}><span className={`timeline-dot ${index === 0 ? 'first' : ''}`} /><div><time>{prettyDate(field.date || '')}</time><strong>{field.label}</strong><span>查看来源<ArrowUpRight size={11} /></span></div></button>)}</div> : <div className="timeline-empty"><CalendarDays size={28} /><p>导入通知后，<br />重要时间会出现在这里。</p></div>}<div className="timeline-footer"><Clock3 size={12} />日期精度以通知原文为准</div></section>
+      <aside className="right-column" key={current?.id || 'empty'}><section className="timeline-card"><div className="section-heading"><h3><CalendarDays size={17} />重要时间</h3><span>当前事项</span></div>{pendingDates.length ? <div className="timeline">{pendingDates.map((field, index) => <button key={field.id} className="timeline-item" onClick={() => showSource(field.source)}><span className={`timeline-dot ${index === 0 ? 'first' : ''}`} /><div><time>{prettyDate(field.date || '')}</time><strong>{field.label}</strong><span>查看来源<ArrowUpRight size={11} /></span></div></button>)}</div> : <div className="timeline-empty"><CalendarDays size={28} /><p>导入通知后，<br />重要时间会出现在这里。</p></div>}<div className="timeline-footer"><Clock3 size={12} />日期精度以通知原文为准</div></section>
         {current && current.documents.length > 0 && tab !== 'chat' && <section className="ask-card"><div className="ask-orbit"><Sparkles size={23} /></div><h3>通知问答</h3><p>按原文回答，保留引用。</p><button onClick={() => setTab('chat')}>开始提问<ArrowRight size={16} /></button></section>}
 
       </aside></div>

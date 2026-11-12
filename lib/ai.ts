@@ -88,6 +88,8 @@ async function analyzeWithAI(document: NoticeDocument): Promise<{ fields: Field[
 export async function analyze(document: NoticeDocument): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules'; warning?: string }> {
   try { return await analyzeWithAI(document); }
   catch (error) {
+    // 只记录错误类型与校验路径，不把原文、个人资料或密钥写入日志。
+    console.error('AI extraction failed', error instanceof z.ZodError ? error.issues.map(issue => ({ code: issue.code, path: issue.path })) : error instanceof Error ? error.name : 'Unknown');
     return { fields: extractRules(document), chunks: splitChunks(document), mode: 'rules' as const,
       warning: `AI 整理未完成，已保存通知并使用基础提取。${error instanceof Error && /[\u4e00-\u9fff]/.test(error.message) ? error.message : '请检查模型配置后重试。'}` };
   }

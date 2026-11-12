@@ -72,6 +72,15 @@ test('provider failures preserve grounded rule extraction with an explicit warni
   assert.ok(result.chunks.length);
 });
 
+test('short source quotations cannot substantiate extra material requirements invented in a value', async t => {
+  const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'unit-test-only';
+  t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: JSON.stringify({ fields: [{ type: 'material', label: '材料', value: '报名表和身份证复印件', page: 1, quote: '提交报名表。' }] }) } }] }));
+  const result = await analyze(doc(['材料要求：提交报名表。']));
+  assert.equal(result.fields[0].value, '提交报名表。');
+  assert.ok(!JSON.stringify(result.fields).includes('身份证'));
+});
+
 test('questions rebuild a missing index and do not invent personal registration history', async t => {
   const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'unit-test-only';
   t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
