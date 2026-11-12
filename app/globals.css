@@ -2359,24 +2359,35 @@ p {
 }
 .mail-settings-grid label {
   min-width: 0;
+  /* 网格统一控制行距，避免再叠加普通弹窗标签的底部外边距。 */
+  margin-bottom: 0;
 }
 .mail-settings-grid select {
+  display: block;
   width: 100%;
-  padding: 12px;
+  margin-top: 7px;
+  padding: 11px 13px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: white;
   color: var(--ink);
   font: inherit;
+  font-size: 14px;
+  line-height: normal;
 }
 .mail-settings-wide {
   grid-column: 1 / -1;
 }
 .mail-settings-actions {
+  /* 长授权表单滚动时保留操作入口，避免按钮被推到可视范围之外。 */
+  position: sticky;
+  bottom: 0;
+  background: white;
   display: flex;
   justify-content: flex-end;
   gap: 12px;
-  margin-top: 24px;
+  margin-top: 16px;
+  padding: 14px 0;
 }
 @media (max-width: 640px) {
   .mail-settings-grid {

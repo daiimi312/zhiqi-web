@@ -1,17 +1,17 @@
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { completion, aiConfigured } from './ai';
-import { ocr, parsePdf } from './pdf';
+import { completion, aiConfigured } from './ai.ts';
+import { ocr, parsePdf } from './pdf.ts';
 
 async function parseTemporary(
   file: string,
   data: Buffer,
   mime: string,
 ): Promise<{ pages: string[]; mode: 'text' | 'ocr' | 'vision' }> {
-  // 纯文本直接按 UTF-8 解码，此入口最多读取前 80000 个字符。
-  if (mime === 'text/plain')
-    return { pages: [data.toString('utf8').slice(0, 80000)], mode: 'text' };
+  // 文件体积已在上传入口校验；完整保留正文，不能悄悄丢弃长 TXT 的末尾要求。
+  // 后续整理模块会自行分批，原文与检索索引都应使用同一份完整内容。
+  if (mime === 'text/plain') return { pages: [data.toString('utf8')], mode: 'text' };
   // 图片优先尝试已配置的图片识别服务，失败后转本地 OCR。
   if (mime.startsWith('image/')) {
     // 只有接口密钥和图片模型都已配置时才发起远程图片识别。

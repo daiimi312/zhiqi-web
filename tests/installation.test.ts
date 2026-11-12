@@ -5,6 +5,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
+import { spawnSync } from 'node:child_process';
 
 // 默认使用独立临时数据库；MySQL 验收只能在普通测试全部结束后单独运行。
 const directory = await mkdtemp(path.join(tmpdir(), 'zhiqi-installation-'));
@@ -155,6 +156,29 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         );
         const signedIn = await auth('login', { identifier: owner!.username, password });
         assert.equal(signedIn.status, 200);
+      },
+    );
+    await t.test(
+      'mail check commands close their database connection even when SMTP is missing',
+      () => {
+        // 子进程不继承模拟邮件对象；缺少发件配置时，不应访问任何真实邮箱服务。
+        const result = spawnSync(
+          process.execPath,
+          ['--experimental-strip-types', 'scripts/check-mail.mjs'],
+          {
+            env: { ...process.env, MAIL_FROM: '', SMTP_URL: '', SMTP_PROVIDER: '', SMTP_HOST: '' },
+            encoding: 'utf8',
+            timeout: 5000,
+          },
+        );
+        // MySQL 专项验收会实际创建连接池，超时说明维护命令没有正确释放资源。
+        assert.equal(
+          result.error,
+          undefined,
+          'Mail check CLI must exit instead of leaving a database pool open',
+        );
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /"verified":false/);
       },
     );
     await t.test(

@@ -240,8 +240,9 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
           buffer = Buffer.from(text);
           // 网页或粘贴来源都按纯文本进入解析。
           mime = 'text/plain';
-          // 正文导入生成文本文件名，限制用户提供名称的长度。
-          name = String(form.get('name') || '粘贴的通知').slice(0, 160) + '.txt';
+          // 正文名称限制长度；用户已填写文本扩展名时不再重复追加。
+          name = (String(form.get('name') || '').trim() || '粘贴的通知').slice(0, 160);
+          if (!/\.(txt|md)$/i.test(name)) name += '.txt';
         }
         // 按文件实际内容计算摘要，当前事项内相同内容只导入一次。
         const hash = createHash('sha256').update(buffer).digest('hex');
