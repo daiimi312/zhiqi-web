@@ -10,9 +10,12 @@ import type {
   Workspace,
 } from './types.ts';
 
+// 资格核对只需要原文、提取字段和解析警告，不需要账号凭据或其他事项。
 type EligibilityWorkspace = Pick<Workspace, 'documents' | 'fields' | 'analysisWarning'>;
+// 枚举字段允许空字符串表示未填写，不把缺失资料自动补成默认条件。
 const choice = (values: readonly string[]) =>
   z.union([z.enum(values as [string, ...string[]]), z.literal('')]).default('');
+// 个人条件逐项限制格式，额外字段会被 strict 拒绝。
 export const profileSchema = z
   .object({
     school: z.string().trim().max(100).default(''),
@@ -26,7 +29,9 @@ export const profileSchema = z
     sameSchool: z.boolean().nullable().default(null),
   })
   .strict();
+// 首次使用时创建全空个人条件，不填入演示学校、学历或人数。
 export const emptyProfile = (): PersonalProfile => ({ ...profileSchema.parse({}), updatedAt: '' });
+// 条件只允许比较已声明的个人资料维度，复杂条件归入 other。
 const dimension = z.enum([
   'school',
   'major',
@@ -39,6 +44,7 @@ const dimension = z.enum([
   'sameSchool',
   'other',
 ]);
+// 每条条件必须包含比较方式、候选值和真实文档引用。
 const conditionSchema = z
   .object({
     label: z.string().min(1).max(100),
@@ -65,6 +71,7 @@ const conditionSchema = z
             : value,
     ),
   }));
+// 核对结构最多包含八条组别路径，每条路径都有独立选择条件和资格条件。
 export const eligibilitySchema = z
   .object({
     groups: z
@@ -81,12 +88,14 @@ export const eligibilitySchema = z
       .max(8),
   })
   .strict();
+// 从运行时校验结构生成类型，避免类型定义和校验规则不一致。
 type Condition = z.infer<typeof conditionSchema>;
 /**
  * 把个人条件、当前原文、资格字段及解析警告一起计算指纹。
  * 任一输入变化后旧结论失效；版本前缀用于让已保存结果按新规则重新核对。
  */
 export function eligibilityFingerprint(workspace: EligibilityWorkspace, profile: PersonalProfile) {
+  // 对参与核对的全部输入计算指纹，输入变化后旧结论必须失效。
   return createHash('sha256')
     .update(
       JSON.stringify([
@@ -99,12 +108,14 @@ export function eligibilityFingerprint(workspace: EligibilityWorkspace, profile:
     )
     .digest('hex');
 }
+// 比较时忽略排版空白和英文大小写，原文显示内容保持不变。
 const compact = (value: string) => value.replace(/\s/g, '').toLowerCase();
 /**
  * 检查用于比较的枚举值、人数和方向是否能从引文得到依据。
  * 原文存在不代表解释必然正确，无法验证的条件只能进入人工确认状态。
  */
 function sourceSupports(condition: Condition) {
+  // 取出本条条件的比较维度、要求值、原文和运算方向。
   const { dimension: key, values, quote, operator } = condition;
   // 引用正确不等于解释正确。枚举值和人数必须能回到字面依据，否则交给人工确认。
   const aliases: Record<string, RegExp> = {
@@ -117,13 +128,17 @@ function sourceSupports(condition: Condition) {
     全日制: /全日制/,
     非全日制: /非全日制/,
   };
+  // 非全日制包含全日制三个字，不能靠子串匹配误判为全日制要求。
   if (key === 'studyMode' && values.includes('全日制') && /非全日制/.test(quote)) return false;
+  // 同校条件必须有明确禁止或允许跨校的原文，不根据学校名称自行猜测。
   if (key === 'sameSchool')
     return (
       /同一(?:所)?学校|同校|不可跨校|不能跨校|不得跨校|允许跨校/.test(quote) &&
       !(values.includes(true) && /允许跨校/.test(quote))
     );
+  // 人数维度先核对原文明示数字，再核对上下限方向。
   if (key === 'teamSize' || key === 'advisorCount') {
+    // 把简单中文数字转换后收集引文中实际出现的人数。
     const numbers =
       quote
         .replace(/[零一二三四五六七八九]/g, (token) =>
@@ -131,6 +146,7 @@ function sourceSupports(condition: Condition) {
         )
         .match(/\d+/g)
         ?.map(Number) || [];
+    // 比较数值必须真实出现在引文中，不能由服务自行增加。
     if (!values.every((value) => typeof value === 'number' && numbers.includes(value)))
       return false;
     if (
@@ -148,11 +164,14 @@ function sourceSupports(condition: Condition) {
     return true;
   }
   if ((key === 'education' || key === 'grade') && (operator === 'min' || operator === 'max')) {
+    // 最小值比较必须有明确的下限描述。
     if (operator === 'min' && !/以上|及以上|至少|不低于|不小于/.test(quote)) return false;
+    // 最大值比较必须有明确的上限描述。
     if (operator === 'max' && !/以下|及以下|至多|不高于|不大于/.test(quote)) return false;
     // “以上/以下”边界是否包含不明确时不擅自解释，须由用户确认。
     if (!/含|及以上|及以下|至少|至多|不低于|不高于|不小于|不大于/.test(quote)) return false;
   }
+  // 年级只接受已知格式和能在引文中对应的名称。
   if (key === 'grade')
     return values.every(
       (value) =>
@@ -171,14 +190,18 @@ function sourceSupports(condition: Condition) {
  * 模糊专业、特殊例外和无法表达的比较规则保留人工核对。
  */
 function evaluate(condition: Condition, profile: PersonalProfile): EligibilityCheck {
+  // 把当前条件拆为资料字段、比较方式和期望值。
   const { dimension: key, operator, values } = condition;
+  // 保留该项判断的原文引用，页面可逐项回查。
   const source = {
     documentId: condition.documentId,
     page: condition.page,
     name: '',
     quote: condition.quote,
   };
+  // 个人实际值只从服务器已保存资料中读取，其他条件不猜测值。
   const value = key === 'other' ? undefined : profile[key];
+  // 将未知值显示为未填写，布尔值转换为是或否。
   const actual =
     value === null || value === undefined || value === ''
       ? '未填写'
@@ -187,6 +210,7 @@ function evaluate(condition: Condition, profile: PersonalProfile): EligibilityCh
           ? '是'
           : '否'
         : String(value);
+  // 按比较方向生成要求文案，不把最低人数显示成最高人数。
   const expected =
     operator === 'min'
       ? `至少 ${values.join('、')}`
@@ -195,6 +219,7 @@ function evaluate(condition: Condition, profile: PersonalProfile): EligibilityCh
         : values
             .map((value) => (typeof value === 'boolean' ? (value ? '是' : '否') : value))
             .join(' / ') || '按原文人工确认';
+  // 默认需要人工确认，只有明确可比较的条件才改成符合或不符合。
   let status: EligibilityStatus = 'review';
   // 空值绝不判为符合；涉及相关专业、优先条件或特殊例外时保留人工判断。
   if (
@@ -206,17 +231,26 @@ function evaluate(condition: Condition, profile: PersonalProfile): EligibilityCh
     status = 'review';
   else if (actual === '未填写') status = 'missing';
   else if ((operator === 'min' || operator === 'max') && values.length === 1) {
+    // 上下限比较分别准备个人实际值和通知要求值。
     let left: number | undefined, right: number | undefined;
+    // 人数等数值字段可以直接做同类型数字比较。
     if (typeof value === 'number' && typeof values[0] === 'number') {
+      // 左侧使用用户保存的实际人数。
       left = value;
+      // 右侧使用原文已经核验的要求人数。
       right = values[0];
     }
+    // 学历上下限按专科、本科、硕士、博士的声明顺序比较。
     if (key === 'education' && typeof values[0] === 'string') {
+      // 学历顺序和个人条件输入选项使用同一份定义。
       const levels: readonly string[] = profileOptions.education;
       const a = levels.indexOf(String(value)),
         b = levels.indexOf(values[0]);
+      // 两边都能找到有效等级时才允许比较，未知值保持待确认。
       if (a >= 0 && b >= 0) {
+        // 保存个人学历或同阶段年级对应的顺序位置。
         left = a;
+        // 保存通知要求对应的顺序位置。
         right = b;
       }
     }
@@ -228,11 +262,15 @@ function evaluate(condition: Condition, profile: PersonalProfile): EligibilityCh
     ) {
       const a = '一二三四五'.indexOf(value[1]),
         b = '一二三四五'.indexOf(values[0][1]);
+      // 两边都能找到有效等级时才允许比较，未知值保持待确认。
       if (a >= 0 && b >= 0) {
+        // 保存个人学历或同阶段年级对应的顺序位置。
         left = a;
+        // 保存通知要求对应的顺序位置。
         right = b;
       }
     }
+    // 必须同时具有可比较的左右值，不能把缺失值按零处理。
     if (left !== undefined && right !== undefined)
       status = (operator === 'min' ? left >= right : left <= right) ? 'match' : 'mismatch';
   } else if ((operator === 'one_of' || operator === 'equals') && values.length) {
@@ -262,6 +300,7 @@ function evaluate(condition: Condition, profile: PersonalProfile): EligibilityCh
     source,
   };
 }
+// 组内只要一项不符合就不通过，其次优先保留待确认和资料缺失。
 const groupStatus = (checks: EligibilityCheck[]): EligibilityStatus =>
   checks.some((item) => item.status === 'mismatch')
     ? 'mismatch'
@@ -270,6 +309,7 @@ const groupStatus = (checks: EligibilityCheck[]): EligibilityStatus =>
       : checks.some((item) => item.status === 'missing')
         ? 'missing'
         : 'match';
+// 只识别原文常见学历组名，不自行创造不存在的组别。
 const groupKinds: [RegExp, string[]][] = [
   [/本科(?:生)?组/, ['本科']],
   [/(?:高职(?:高专)?|高专|专科)(?:生)?组/, ['专科']],
@@ -281,30 +321,39 @@ const groupKinds: [RegExp, string[]][] = [
  * 在已提取资格之外补读原文的分组表。表格行可能没有生成字段，不能据此忽略 A/B/C 等原始组名。
  */
 function groupSources(workspace: EligibilityWorkspace) {
+  // 先收集已提取资格要求对应的来源。
   const sources = workspace.fields
     .filter((field) => field.type === 'eligibility')
     .map((field) => field.source);
   // 结构化字段可能漏掉表格行，分组必须回到原文表格读取，不能用模型臆造的学历组代替。
+  // 再扫描当前事项真实原文，补足可能遗漏的分组表。
   for (const document of workspace.documents)
     document.pages.forEach((page, index) => {
+      // 记录本页已经截取的区间，避免同一分组表重复加入。
       let coveredUntil = -1;
       for (const match of page.matchAll(
         /赛事组别|组别\s+适用对象|(?:本科(?:生)?|高职(?:高专)?|专科|研究生|[ABC])组[^\n]{0,24}(?:学生|本科生|研究生)/g,
       )) {
+        // 命中仍位于上一段覆盖范围内时不再重复截取。
         if (match.index < coveredUntil) continue;
+        // 保留分组关键词前后的上下文，方便读取表头与适用对象。
         const start = Math.max(0, match.index - 100),
           end = Math.min(page.length, match.index + 1800);
+        // 补充来源仍携带真实文档 ID、页码和原文片段。
         sources.push({
           documentId: document.id,
           page: index + 1,
           name: document.name,
           quote: page.slice(start, end),
         });
+        // 更新当前页已经覆盖到的位置。
         coveredUntil = end;
       }
     });
+  // 返回提取字段与原文分组表的合并来源。
   return sources;
 }
+// 只要求正确选择组别的流程说明不单独当作实质资格条件。
 const proceduralGroupRule = (quote: string) =>
   /组别/.test(quote) &&
   /未按规定|未按要求|未正确|必须严格|严格按规则|严格依据|组别选择要求/.test(quote) &&
@@ -320,6 +369,7 @@ export function evaluateEligibility(
   profile: PersonalProfile,
   mode: 'ai' | 'rules' = 'ai',
 ): EligibilityResult {
+  // 任何服务结果都必须先通过严格的分组和条件结构校验。
   const parsed = eligibilitySchema.parse(raw);
   if (
     parsed.groups.length > 1 &&
@@ -331,25 +381,35 @@ export function evaluateEligibility(
     )
   )
     throw new Error('分组名称与当前事项原文不一致');
+  // 每个条件先验证所属文档与引文，再进行个人资料比较。
   const verify = (condition: Condition) => {
+    // 条件只能引用当前事项已经授权的文档。
     const document = workspace.documents.find((doc) => doc.id === condition.documentId);
     if (
       !document?.pages[condition.page - 1] ||
       !compact(document.pages[condition.page - 1]).includes(compact(condition.quote))
     )
       throw new Error('资格条件引用与当前事项原文不一致');
+    // 来源可信后由本地规则执行实际比较。
     const result = evaluate(condition, profile);
+    // 展示名称取已保存文档名，不相信服务构造的文件名。
     result.source.name = document.name;
+    // 返回带真实来源和本地比较状态的条件结果。
     return result;
   };
   // 先验证全部引用再匹配，不能借过滤不适用组别跳过来源校验。
   for (const group of parsed.groups)
     for (const condition of [...group.conditions, ...(group.selectors || [])]) verify(condition);
+  // 为每条路径准备组别选择依据，与组内人数等资格限制分开。
   const selectors = parsed.groups.map((group) => {
+    // 服务给出明确选择条件时仍使用已核验条件，不重新猜测。
     if (group.selectors?.length) return group.selectors;
+    // 没有单独选择条件时尝试从原文已有组名识别学历范围。
     const named = groupKinds.filter(([pattern]) => pattern.test(group.label));
     if (named.length === 1) {
+      // 仅组名能唯一对应一个已知学历类别时才读取其候选值。
       const [pattern, values] = named[0];
+      // 选择依据必须能在当前提取字段或条件引文中找到。
       const source = workspace.fields
         .map((field) => field.source)
         .concat(group.conditions.map((condition) => ({ ...condition, name: '' })))
@@ -375,10 +435,13 @@ export function evaluateEligibility(
         sourceSupports(condition),
     );
   });
+  // 只有一组时使用该组，多组时必须通过下面的唯一匹配检查。
   let selected = 0;
   if (parsed.groups.length > 1) {
+    // 分别比较各组选择条件，不能用其他组的专属要求判断本组资格。
     const routing = selectors.map((conditions) =>
       conditions.map((condition) => {
+        // 组别选择条件也需要完整来源校验，不能因后续过滤跳过。
         const verified = verify(condition);
         // 分组说明只决定适用路径，不能把其他组的学历要求混入当前用户的资格判断。
         if (
@@ -400,14 +463,18 @@ export function evaluateEligibility(
         return verified;
       }),
     );
+    // 排除明确不适用的组，未知条件对应组仍保留为候选。
     const candidates = routing
       .map((checks, index) => ({ index, checks }))
       .filter((group) => !group.checks.some((check) => check.status === 'mismatch'));
+    // 只有选择条件全部符合的候选才算明确匹配。
     const matches = candidates.filter(
       (group) => group.checks.length && group.checks.every((check) => check.status === 'match'),
     );
     // 未知的组别也可能适用，不能为了只展示一组而任意选择。
+    // 候选或明确匹配不是唯一时，不随意挑一组展示。
     if (candidates.length !== 1 || matches.length !== 1) {
+      // 汇总阻碍确定组别的缺失个人资料，去重后提示补充。
       const missing = [
         ...new Set(
           candidates.flatMap((group) =>
@@ -415,6 +482,7 @@ export function evaluateEligibility(
           ),
         ),
       ];
+      // 区分没有适用组、资料缺失和多组仍有歧义三种情况。
       const state = !candidates.length ? 'none' : missing.length ? 'missing' : 'ambiguous';
       return {
         fingerprint: eligibilityFingerprint(workspace, profile),
@@ -431,13 +499,18 @@ export function evaluateEligibility(
               : '暂时无法确定适用组别，请核对通知中的分组条件。',
       };
     }
+    // 只有唯一明确匹配通过后，才固定当前适用组索引。
     selected = matches[0].index;
   }
+  // 后续只核对已选路径及共有要求。
   const chosen = parsed.groups[selected];
+  // 识别已选组的学历范围，排除其他组明确专属的要求。
   const chosenKinds = groupKinds.filter(([pattern]) => pattern.test(chosen.label));
+  // 从真实选择条件取得当前路径对应学历，不从用户文字描述推断。
   const chosenEducation = selectors[selected]
     .filter((condition) => condition.dimension === 'education' && sourceSupports(condition))
     .flatMap((condition) => condition.values.filter((value) => typeof value === 'string'));
+  // 把组内资格条件与未重复的选择条件合并，避免漏查适用学历。
   const conditions = [
     ...chosen.conditions,
     ...selectors[selected].filter(
@@ -450,6 +523,7 @@ export function evaluateEligibility(
         ),
     ),
   ];
+  // 最终显示当前适用组，保留每个条件的实际值、要求和来源。
   const groups = [
     {
       label: chosen.label,
@@ -462,6 +536,7 @@ export function evaluateEligibility(
   for (const field of workspace.fields.filter((item) => item.type === 'eligibility')) {
     if (parsed.groups.length > 1 && proceduralGroupRule(field.source.quote)) continue;
     // 明确只属于其他组别的要求不参与当前路径；共同说明仍必须核对。
+    // 读取原文明确限定的组别范围，公共要求不能随意排除。
     const scoped = groupKinds.filter(([pattern]) => pattern.test(field.source.quote));
     if (
       parsed.groups.length > 1 &&
@@ -477,6 +552,7 @@ export function evaluateEligibility(
       scoped.every(([, values]) => !values.some((value) => chosenEducation.includes(value)))
     )
       continue;
+    // 检查学历、学籍、年级、学校、人数和同校要求是否被遗漏。
     const required: [string, RegExp][] = [
       ['学历层次', /本科|专科|高职|高专|硕士|博士|研究生/],
       ['学习形式', /全日制/],
@@ -496,10 +572,12 @@ export function evaluateEligibility(
     for (const group of groups) {
       // 共同对象说明中的学历也用原文再次验证，分组依据不能变成遗漏的“待确认学历”。
       if (parsed.groups.length > 1 && /高职|专科|本科|研究生/.test(field.source.quote)) {
+        // 共有对象说明中的学历仍需按当前已选路径重新核对。
         const education = selectors[selected].find(
           (condition) => condition.dimension === 'education',
         );
         if (education) {
+          // 使用当前原文出处重新验证共同学历要求。
           const check = verify({
             ...education,
             documentId: field.source.documentId,
@@ -515,6 +593,7 @@ export function evaluateEligibility(
             group.checks.push(check);
         }
       }
+      // 找出与当前字段同文档同页且引文互相包含的已核对项。
       const checks = group.checks.filter(
         (check) =>
           check.source.documentId === field.source.documentId &&
@@ -522,6 +601,7 @@ export function evaluateEligibility(
           (compact(check.source.quote).includes(compact(field.source.quote)) ||
             compact(field.source.quote).includes(compact(check.source.quote))),
       );
+      // 逐维度检查引文中的实质条件有没有被模型漏拆。
       const missed = required
         .filter(
           ([label, expression]) =>
@@ -534,6 +614,7 @@ export function evaluateEligibility(
             !checks.some((check) => check.field === label || check.status === 'review'),
         )
         .map(([label]) => label);
+      // 有原文资格条件未覆盖时追加人工确认项，阻止错误的整体通过。
       if (!checks.length || missed.length)
         group.checks.push({
           label: missed.length ? `尚未核对：${missed.join('、')}` : field.label,
@@ -545,8 +626,10 @@ export function evaluateEligibility(
         });
     }
   }
+  // 按所有逐项结果计算当前组的总体状态。
   const evaluated = groups.map((group) => ({ ...group, status: groupStatus(group.checks) }));
   // 不同组别是可选路径：全部条件满足的组才能通过，不能混用本科组与高职组的条件。
+  // 整体状态只能从真实逐项比较汇总，不能由服务直接声明通过。
   const status = evaluated.some((group) => group.status === 'match')
     ? 'match'
     : evaluated.every((group) => group.status === 'mismatch')
@@ -571,8 +654,11 @@ export async function checkEligibility(
   workspace: EligibilityWorkspace,
   profile: PersonalProfile,
 ): Promise<EligibilityResult> {
+  // 仅取当前事项已提取的资格要求，不读取其他用户资料。
   const fields = workspace.fields.filter((field) => field.type === 'eligibility');
+  // 没有资格要求时不能给出可参加或不可参加的结论。
   if (!fields.length) throw new Error('尚未提取到资格要求，请先核对通知原文');
+  // 服务不可用时把原文条件保留为待人工核对，而不是伪造比较结果。
   const fallback = () =>
     evaluateEligibility(
       {
@@ -595,8 +681,10 @@ export async function checkEligibility(
       profile,
       'rules',
     );
+  // 未配置服务时直接使用原文待核对结果。
   if (!process.env.AI_API_KEY) return fallback();
   try {
+    // 仅提交原文要求提取结构化条件，个人条件不参与这次外部提取请求。
     const content = await completion(
       [
         {
@@ -617,6 +705,7 @@ export async function checkEligibility(
       ],
       true,
     );
+    // 服务输出先校验引用和分组，再由本地规则与个人资料比较。
     const result = evaluateEligibility(JSON.parse(content), workspace, profile);
     // 有字段未通过识别或引用校验时，不能拿局部要求推断整体资格。
     return workspace.analysisWarning
@@ -628,6 +717,7 @@ export async function checkEligibility(
       : result;
   } catch {
     // 解析或引用校验失败时保留原文待核对，不用未校验的模型结论兜底。
+    // 解析、结构或引用校验失败时都保留原文，不采用未验证的结论。
     return fallback();
   }
 }

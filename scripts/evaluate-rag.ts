@@ -4,9 +4,12 @@ import { splitChunks } from '../lib/core.ts';
 import { retrieve } from '../lib/retrieval.ts';
 import type { Chunk } from '../lib/types.ts';
 
+// 必须明确提供公开正文文件，不读取真实用户资料。
 if (!process.argv[2])
   throw new Error('用法：node --experimental-strip-types scripts/evaluate-rag.ts 正文文件');
+// 本地读取公开样本，不依赖线上页面临时变化。
 const text = await readFile(process.argv[2], 'utf8');
+// 使用正式业务分片函数建立样本索引。
 const chunks = splitChunks({
   id: 'public-10038',
   name: '公开赛道通知',
@@ -16,6 +19,7 @@ const chunks = splitChunks({
   mode: 'web',
   createdAt: '',
 });
+// 每个问题有明确命中规则，另含无关问题检查空结果。
 const cases: { question: string; expected?: RegExp }[] = [
   { question: '一个队可以有多少名学生？', expected: /1-3名/ },
   { question: '指导老师最多几名？', expected: /2名指导/ },
@@ -28,11 +32,15 @@ const cases: { question: string; expected?: RegExp }[] = [
   { question: '演示视频需要提供吗？', expected: /功能演示视频/ },
   { question: '宇宙飞船燃料型号是什么？' },
 ];
+// 用简单双字词命中作为基线，与正式 BM25 做同样的前三条比较。
 function baseline(question: string, data: Chunk[]) {
+  // 基线先去掉标点和空白，统一英文大小写。
   const clean = question.replace(/[\s，。？！、,.?!]/g, '').toLowerCase();
+  // 按相邻双字切词并去重，避免同一个词重复计分。
   const tokens = new Set(
     Array.from({ length: Math.max(0, clean.length - 1) }, (_, i) => clean.slice(i, i + 2)),
   );
+  // 基线按命中词数排序，只保留前三条非零结果。
   return data
     .map((chunk) => ({
       ...chunk,
@@ -42,9 +50,13 @@ function baseline(question: string, data: Chunk[]) {
     .sort((a, b) => b.score - a.score)
     .slice(0, 3);
 }
+// 逐题在同一份样本上运行基线和正式检索。
 const results = cases.map((item) => {
+  // 取得基线的前三条结果。
   const before = baseline(item.question, chunks);
+  // 取得正式检索的前三条结果，保持比较数量一致。
   const after = retrieve(item.question, chunks, 3);
+  // 有预期时检查正文命中，无关问题则要求返回空列表。
   const hit = (selected: Chunk[]) =>
     item.expected
       ? selected.some((chunk) => item.expected!.test(chunk.text))

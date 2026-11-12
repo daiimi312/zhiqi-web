@@ -1,24 +1,46 @@
+# 系统服务描述与启动顺序。
 [Unit]
+# 在系统服务列表中显示项目用途。
 Description=Zhiqi campus notice assistant
+# 网络基础目标就绪后启动应用。
 After=network.target
 
+# 应用进程、环境和文件访问权限。
 [Service]
+# 由 systemd 直接跟踪前台 Node.js 进程。
 Type=simple
+# 网站使用独立应用用户，不以 root 运行。
 User=zhiqi
+# 文件权限采用应用专属组。
 Group=zhiqi
+# 相对路径统一从正式项目目录解析。
 WorkingDirectory=/opt/example-app
+# 启用正式环境约束和生产构建。
 Environment=NODE_ENV=production
+# 关闭框架遥测。
 Environment=NEXT_TELEMETRY_DISABLED=1
+# 密钥和数据库配置只从服务器本地环境文件加载。
 EnvironmentFile=/opt/example-app/.env.local
+# 使用固定 Node.js 版本启动正式构建，仅监听本机三千端口。
 ExecStart=/opt/node-v24.16.0-linux-x64/bin/node /opt/example-app/node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000
+# 进程异常结束时自动尝试重启。
 Restart=on-failure
+# 两次重启之间等待三秒，避免持续快速崩溃。
 RestartSec=3
+# 应用新建文件默认不向其他系统用户开放。
 UMask=0077
+# 应用及其子进程不能通过可执行文件获得额外权限。
 NoNewPrivileges=true
+# 应用使用隔离的临时目录。
 PrivateTmp=true
+# 应用不能读取用户主目录中的 SSH 等私有文件。
 ProtectHome=true
+# 系统文件默认只读，写入范围单独列出。
 ProtectSystem=strict
+# 只允许写业务数据和框架运行缓存。
 ReadWritePaths=/opt/example-app/.data /opt/example-app/.next
 
+# 声明随系统启动启用此服务的目标。
 [Install]
+# 启用服务后随多用户系统目标启动。
 WantedBy=multi-user.target

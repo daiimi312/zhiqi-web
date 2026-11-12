@@ -12,6 +12,7 @@ import type {
   PersonalProfile,
 } from './types.ts';
 
+// 只向页面推送步骤状态和公开正文增量。
 export type WorkflowEvent = { type: 'step'; step: WorkflowStep } | { type: 'delta'; text: string };
 export type AnswerOptions = {
   fields: Field[];
@@ -21,6 +22,7 @@ export type AnswerOptions = {
   onEvent?: (event: WorkflowEvent) => void;
   signal?: AbortSignal;
 };
+// 只开放四个受限工具，参数不允许选择账号或事项 ID。
 const tools = [
   {
     type: 'function',
@@ -64,12 +66,14 @@ const tools = [
     },
   },
 ];
+// 把内部工具名转换为页面上的实际操作名称。
 const toolLabels: Record<string, string> = {
   check_eligibility: '逐项核对个人资格',
   search_notices: '检索通知原文',
   compare_deadlines: '核对日期与通知差异',
   draft_action_plan: '生成行动草稿',
 };
+// 工具调用须具备合法 ID、白名单名称和受限长度参数。
 const toolCall = z.object({
   id: z.string().min(1).max(200),
   type: z.literal('function'),
@@ -91,17 +95,28 @@ export async function workflowAnswer(
   seed: Chunk[],
   options: AnswerOptions,
 ) {
+  // 保存本次核对步骤及其状态。
   const steps: WorkflowStep[] = [];
+  // 按出现顺序保存已核验引用。
   const sources: Source[] = [];
+  // 相同文档、页码和引文复用同一来源编号。
   const numbers = new Map<string, number>();
+  // 收集实际工具结果，作为最终回答的事实输入。
   const notes: unknown[] = [];
+  // 行动建议只暂存在回答中，尚未写入清单。
   let proposals: Task[] = [];
+  // 统一更新历史步骤和页面流式进度。
   const emit = (step: WorkflowStep) => {
+    // 同一步骤的运行中和完成状态使用同一个 ID。
     const previous = steps.findIndex((item) => item.id === step.id);
+    // 原位更新已有步骤，保持顺序稳定。
     if (previous >= 0) steps[previous] = step;
+    // 新步骤追加到列表。
     else steps.push(step);
+    // 开启流式回调时才发送步骤事件。
     options.onEvent?.({ type: 'step', step });
   };
+  // 任何工具的来源都必须经过当前文档核验。
   const reference = (source: Source) => {
     // 来源必须属于当前请求已授权的文档，并能逐字回查；模型不能自行构造引用。
     const page = documents.find((document) => document.id === source.documentId)?.pages[
@@ -109,20 +124,29 @@ export async function workflowAnswer(
     ];
     if (!source.quote || !page?.replace(/\s/g, '').includes(source.quote.replace(/\s/g, '')))
       return undefined;
+    // 使用文档 ID、原页码和原文共同去重。
     const key = JSON.stringify([source.documentId, source.page, source.quote]);
+    // 已有来源直接复用编号。
     if (numbers.has(key)) return numbers.get(key);
+    // 最多保留十六条来源以控制最终上下文体积。
     if (sources.length >= 16) return undefined;
+    // 只有通过引用核验的内容才能进入来源列表。
     sources.push(source);
+    // 来源编号从一开始，对应加入后的数组长度。
     numbers.set(key, sources.length);
+    // 返回这个真实来源获得的编号。
     return sources.length;
   };
   async function execute(name: string, raw: string) {
+    // 工具参数先解析 JSON，再进入各工具的严格字段校验。
     const input = JSON.parse(raw);
+    // 检索工具只接受查询文本，资料范围由当前请求固定。
     if (name === 'search_notices') {
       const { query } = z
         .object({ query: z.string().min(2).max(500) })
         .strict()
         .parse(input);
+      // 合并改写问题、原问题和初始检索，并按片段 ID 去重取前八条。
       const selected = Array.from(
         new Map(
           [...rankChunks(query, chunks), ...rankChunks(question, chunks), ...seed].map((chunk) => [
@@ -131,6 +155,7 @@ export async function workflowAnswer(
           ]),
         ).values(),
       ).slice(0, 8);
+      // 逐条建立来源，丢弃无法回查原文的检索结果。
       const results = selected.flatMap((chunk) => {
         const source = {
           documentId: chunk.documentId,
@@ -138,12 +163,16 @@ export async function workflowAnswer(
           page: chunk.page,
           quote: chunk.text,
         };
+        // 来源匹配原文后才获得可展示编号。
         const number = reference(source);
+        // 不把未核验片段提供给后续生成步骤。
         return number ? [{ number, ...source }] : [];
       });
       return { results, strategy: '中文双字词与英文分词 BM25 + 模型检索改写；范围限当前事项' };
     }
+    // 其他工具只接受空对象，拒绝夹带用户 ID 等额外参数。
     z.object({}).strict().parse(input);
+    // 资格工具只比较服务器已保存的个人条件。
     if (name === 'check_eligibility') {
       if (!options.fields.some((field) => field.type === 'eligibility'))
         return {
@@ -152,17 +181,21 @@ export async function workflowAnswer(
           complete: false,
           reason: '尚无已提取的资格要求，请核对原文或补充通知',
         };
+      // 调用真实原文核对和本地条件比较，不直接采用生成式资格结论。
       const result = await checkEligibility(
         { documents, fields: options.fields, analysisWarning: options.analysisWarning },
         options.profile || emptyProfile(),
       );
+      // 任何条件缺少有效引用都会降低结果完整性。
       let complete = true;
       const groups = result.groups.map((group) => ({
         label: group.label,
         status: group.status,
         checks: group.checks
           .map((check) => {
+            // 每条资格比较都必须回查当前原文。
             const number = reference(check.source);
+            // 引用缺失时不能删除条件后仍声称整体符合。
             if (!number) complete = false;
             return {
               label: check.label,
@@ -183,7 +216,9 @@ export async function workflowAnswer(
         requiresUserReview: true,
       };
     }
+    // 只核对现有日期，不代替用户选择冲突时间。
     if (name === 'compare_deadlines') {
+      // 保留有真实来源的时间字段和用户确认状态。
       const dates = options.fields
         .filter((field) => field.type === 'date')
         .flatMap((field) => {
@@ -200,8 +235,11 @@ export async function workflowAnswer(
               ]
             : [];
         });
+      // 按日期标签分组，报名、提交和评审独立比较。
       const groups = new Map<string, typeof dates>();
+      // 相同用途的时间归到同一比较组。
       for (const date of dates) groups.set(date.label, [...(groups.get(date.label) || []), date]);
+      // 同类节点出现多个明确日期时提示冲突。
       const conflicts = [...groups.entries()]
         .filter(([, values]) => new Set(values.map((value) => value.date).filter(Boolean)).size > 1)
         .map(([label, values]) => ({
@@ -211,6 +249,7 @@ export async function workflowAnswer(
         }));
       return { dates, conflicts, uncertain: dates.filter((date) => !date.date) };
     }
+    // 行动工具只返回待确认草稿，不写清单也不执行报名。
     if (name === 'draft_action_plan') {
       // 工具仅生成草稿；持久化必须经过界面的“加入待办”操作。
       proposals = draftTasks(options.fields, options.tasks)
@@ -227,10 +266,13 @@ export async function workflowAnswer(
         requiresUserConfirmation: true,
       };
     }
+    // 白名单以外的工具全部拒绝执行。
     throw new Error('工具不在允许范围内');
   }
 
+  // 开始时先发送进度，页面不必等待完整回答才有反馈。
   emit({ id: 'planning', label: '核对问题', status: 'running' });
+  // 规划阶段只提供当前文档概况，真实片段通过受限工具读取。
   const messages: unknown[] = [
     {
       role: 'system',
@@ -248,20 +290,28 @@ export async function workflowAnswer(
       }),
     },
   ];
+  // 累计实际工具调用次数。
   let calls = 0;
+  // 记录已经完成的工具，避免遗漏必要核对。
   const usedTools = new Set<string>();
+  // 识别需要依据已保存个人条件回答的资格问题。
   const needsEligibility = /资格|能.*(?:参加|报名)|是否.*符合|我.*符合|参与条件/.test(question);
+  // 日期问题需要核对不同通知之间的差异。
   const needsDates = /日期|截止|时间|冲突|差异/.test(question);
+  // 计划问题需要提供可手动采用的草稿。
   const needsPlan = /计划|准备|清单|待办|安排/.test(question);
   // 限制规划轮数和调用预算，避免模型无限调用工具。
   for (let round = 0; round < 4; round++) {
+    // 达到五次实际调用后停止规划。
     if (calls >= 5) break;
+    // 首轮先检索，资格问题缺少比较结果时强制优先核对。
     const requiredTool =
       round === 0
         ? 'search_notices'
         : needsEligibility && !usedTools.has('check_eligibility')
           ? 'check_eligibility'
           : undefined;
+    // 把允许工具和已有结果交给服务决定下一步，并携带取消信号。
     const response = await chatRequest(
       {
         messages,
@@ -271,24 +321,38 @@ export async function workflowAnswer(
       },
       options.signal,
     );
+    // 读取本轮工具规划结果。
     const body = await response.json();
+    // 只处理第一条候选消息中的调用。
     const message = body.choices?.[0]?.message;
+    // 每轮最多接受三个符合白名单结构的工具调用。
     const selected = z
       .array(toolCall)
       .max(3)
       .parse(message?.tool_calls || []);
+    // 没有调用建议时结束规划，后面仍执行必要兜底。
     if (!selected.length) break;
+    // 整轮调用不能超过总预算，越界时全部停止。
     if (calls + selected.length > 5) throw new Error('模型工具调用超过预算，请缩小问题后重试');
+    // 保存原工具调用，保证后续结果按协议关联调用 ID。
     messages.push({ role: 'assistant', content: null, tool_calls: selected });
     for (const call of selected) {
+      // 取消后停止后续工具、重试和结果保存。
       options.signal?.throwIfAborted();
+      // 执行前计入调用次数，失败也不会退回预算。
       calls++;
+      // 为当前实际调用建立唯一进度 ID。
       const id = `tool-${calls}`;
+      // 步骤文案使用工具白名单对应名称。
       const label = toolLabels[call.function.name];
       emit({ id, label, status: 'running' });
+      // 只运行服务器实现的受限工具，不执行任意函数。
       const output = await execute(call.function.name, call.function.arguments);
+      // 工具完成后记为已经执行。
       usedTools.add(call.function.name);
+      // 保存真实工具结果，最终回答据此组织。
       notes.push({ tool: call.function.name, result: output });
+      // 将输出关联原调用 ID，供下一轮规划读取。
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(output) });
       emit({
         id,
@@ -314,6 +378,7 @@ export async function workflowAnswer(
   }
   // 模型未遵循强制工具选择时，仍执行服务端核对，避免退回没有个人条件依据的资格猜测。
   if (needsEligibility && !usedTools.has('check_eligibility')) {
+    // 服务漏调资格工具时由服务器补做，不能退回无依据猜测。
     const result = await execute('check_eligibility', '{}');
     notes.push({ tool: 'check_eligibility', result });
     emit({
@@ -325,6 +390,7 @@ export async function workflowAnswer(
   }
   // 模型没有调用工具时使用本地检索，并如实标记执行方式。
   if (!calls) {
+    // 服务没有任何调用时至少执行一次当前事项原文检索。
     await execute('search_notices', JSON.stringify({ query: question }));
     emit({
       id: 'local-search',
@@ -334,6 +400,7 @@ export async function workflowAnswer(
     });
   }
   emit({ id: 'planning', label: '核对问题', status: 'done', detail: `资料核对已完成` });
+  // 没有真实来源就说明资料不足，不继续编写结论。
   if (!sources.length)
     return {
       text: '资料中未找到相关说明。请补充通知，或换一个更具体的问题。',
@@ -342,6 +409,7 @@ export async function workflowAnswer(
       steps,
     };
   emit({ id: 'generation', label: '依据原文生成回答', status: 'running' });
+  // 最后结合问题、已保存个人条件、真实来源和工具结果组织回答。
   const finalMessages = [
     {
       role: 'system',
@@ -360,6 +428,7 @@ export async function workflowAnswer(
       }),
     },
   ];
+  // 支持流式时边接收边更新正文，否则等待完整响应。
   let content = options.onEvent
     ? await streamedJson(
         finalMessages,
@@ -367,15 +436,19 @@ export async function workflowAnswer(
         options.signal,
       )
     : await completion(finalMessages, true);
+  // 限制最终正文大小，引用只接受正整数编号。
   const schema = z.object({
     answer: z.string().min(1).max(16000),
     citations: z.array(z.number().int().positive()).optional(),
   });
+  // 未通过结构校验的结果不能持久化。
   let parsed: z.infer<typeof schema>;
   try {
+    // 先验证 JSON 语法，再验证回答字段。
     parsed = schema.parse(JSON.parse(content));
   } catch {
     // 结构异常只重试格式，不把未通过校验的回答写入会话。
+    // 取消后停止后续工具、重试和结果保存。
     options.signal?.throwIfAborted();
     content = await completion(
       [
@@ -388,8 +461,10 @@ export async function workflowAnswer(
       ],
       true,
     );
+    // 先验证 JSON 语法，再验证回答字段。
     parsed = schema.parse(JSON.parse(content));
   }
+  // 读取正文实际引用号，与返回的编号数组核对。
   const inline = [...parsed.answer.matchAll(/\[(\d+)\]/g)].map((match) => +match[1]);
   // 若模型漏掉引用数组，只能从正文显式编号恢复；不得自行补来源，仍须校验范围。
   const citations = parsed.citations ?? inline;
@@ -399,7 +474,9 @@ export async function workflowAnswer(
     (!citations.length && !parsed.answer.includes('未找到'))
   )
     throw new Error('回答引用核对未通过，请重试');
+  // 按实际引用编号去重并排序。
   const used = [...new Set(citations)].sort((a, b) => a - b);
+  // 把原来源号转换成最终返回列表中的连续编号。
   const text = parsed.answer.replace(
     /\[(\d+)\]/g,
     (_, value) => `[${used.indexOf(Number(value)) + 1}]`,

@@ -1,23 +1,41 @@
+/* 全站颜色变量集中在这里维护，组件通过变量复用，不在页面里散落硬编码。 */
 :root {
+  /* 标题和正文使用的深色文字。 */
   --ink: #213247;
+  /* 次级正文使用稍浅文字。 */
   --ink-soft: #40546c;
+  /* 辅助说明、时间和占位信息颜色。 */
   --muted: #65758a;
+  /* 用户指定的主色，用于主要操作和选中状态。 */
   --accent: #1492e6;
+  /* 主按钮悬停时的颜色。 */
   --accent-hover: #31a1ed;
+  /* 浅背景上的蓝色文字，保持可读性。 */
   --accent-text: #0667a3;
+  /* 主色背景上的文字颜色。 */
   --accent-on: #05243a;
+  /* 聚焦光晕和轻量强调背景。 */
   --accent-soft: #e9f5fe;
+  /* 用户指定的浅紫辅助色。 */
   --secondary: #e4e2f7;
+  /* 辅助区域的更浅背景。 */
   --secondary-wash: #f4f3fc;
+  /* 用户指定的玫红辅助色，用于删除和错误等强调。 */
   --rose: #dd0d4c;
+  /* 错误或危险提示的浅色背景。 */
   --rose-soft: #fdebf1;
+  /* 侧栏独立背景色。 */
   --sidebar-bg: #f2f6fb;
+  /* 边框和分隔线颜色。 */
   --line: #dfe7f0;
+  /* 页面整体底色。 */
   --paper: #f7f9fd;
 }
+/* 尺寸包含边框和内边距，便于栅格和表单统一计算宽度。 */
 * {
   box-sizing: border-box;
 }
+/* 全站重置默认边距，并声明中文优先的系统字体与基础行高。 */
 body {
   margin: 0;
   background: var(--paper);
@@ -45,10 +63,12 @@ button {
   background: none;
   color: inherit;
 }
+/* 禁用控件降低透明度并显示等待光标，实际点击禁止仍由 disabled 属性控制。 */
 button:disabled {
   cursor: wait;
   opacity: 0.55;
 }
+/* 键盘导航显示清晰焦点框，鼠标点击不强制显示多余轮廓。 */
 button:focus-visible,
 a:focus-visible {
   outline: 3px solid var(--accent);
@@ -85,10 +105,12 @@ h4,
 p {
   margin: 0;
 }
+/* 工作台最外层采用横向布局，并至少铺满视口高度。 */
 .app-shell {
   display: flex;
   min-height: 100vh;
 }
+/* 桌面侧栏固定在左边，正文预留对应宽度；窄屏覆盖规则在后面。 */
 .sidebar {
   position: fixed;
   inset: 0 auto 0 0;
@@ -102,6 +124,7 @@ p {
   border-right: 1px solid #e2e5ee;
   overflow-y: auto;
 }
+/* 品牌图标和文字共享排列与间距。 */
 .brand {
   display: flex;
   gap: 12px;
@@ -148,6 +171,7 @@ p {
   color: var(--muted);
   border-color: #d8dbe8;
 }
+/* 主导航点击区域保持统一尺寸，选中状态由额外类名控制。 */
 .nav-item {
   display: flex;
   width: 100%;
@@ -196,6 +220,7 @@ p {
   color: var(--muted);
   display: flex;
 }
+/* 最近事项列表与主导航分区显示。 */
 .recent-list {
   max-height: 250px;
   overflow: auto;
@@ -228,6 +253,7 @@ p {
   color: var(--muted);
   padding: 0 12px;
 }
+/* 当前账号和账号操作固定在侧栏下方。 */
 .sidebar-bottom {
   margin-top: auto;
 }
@@ -261,10 +287,12 @@ p {
   font-size: 11px;
   color: var(--muted);
 }
+/* 正文外壳避开固定侧栏，包含顶栏和实际工作区。 */
 .main-shell {
   margin-left: 232px;
   width: calc(100% - 232px);
 }
+/* 顶栏展示位置与北京时间，不承载业务资料。 */
 .topbar {
   display: flex;
   justify-content: space-between;
@@ -310,6 +338,7 @@ p {
   border-radius: 50%;
   background: var(--accent);
 }
+/* 统一正文边距和最大展示范围。 */
 .main-content {
   max-width: 1560px;
   padding: 28px 36px 20px;
@@ -341,6 +370,7 @@ p {
   font-size: 14px;
   color: var(--ink-soft);
 }
+/* 主要和次要操作共用按钮尺寸，颜色由变体类控制。 */
 .button {
   display: inline-flex;
   align-items: center;
@@ -389,6 +419,7 @@ p {
   background: var(--rose);
   color: white;
 }
+/* 统计卡片采用栅格，窄屏规则会调整列数。 */
 .stats {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -479,6 +510,7 @@ p {
   flex-shrink: 0;
   font-size: 11px;
 }
+/* 成功和失败提示共用布局，具体颜色按状态区分。 */
 .alert {
   display: flex;
   align-items: center;
@@ -502,6 +534,7 @@ p {
 .alert button {
   margin-left: auto;
 }
+/* 异步操作进度独立显示，避免与错误提示混在一起。 */
 .busy-bar {
   display: flex;
   gap: 9px;
@@ -510,6 +543,7 @@ p {
   color: var(--accent-text);
   font-size: 13px;
 }
+/* 主资料区和右侧时间线分列，响应式断点下改为纵向。 */
 .content-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 280px;
@@ -536,6 +570,7 @@ p {
   color: var(--ink-soft);
   font-weight: 400;
 }
+/* 事项搜索框保持固定图标和弹性输入区域。 */
 .search-box {
   display: flex;
   gap: 7px;
@@ -554,6 +589,7 @@ p {
   width: 150px;
   font-size: 12px;
 }
+/* 事项切换条允许内容按实际宽度排列。 */
 .workspace-strip {
   display: flex;
   gap: 9px;
@@ -586,6 +622,7 @@ p {
   border-color: #cbc7ec;
   background: var(--secondary);
 }
+/* 当前事项的四个标签共用一个主体卡片。 */
 .notice-panel {
   border: 1px solid var(--line);
   background: white;
@@ -641,6 +678,7 @@ p {
   background: var(--accent-soft);
   color: var(--accent-text);
 }
+/* 要求、清单、原文和问答标签采用统一选中样式。 */
 .tabs {
   display: flex;
   gap: 26px;
@@ -716,12 +754,14 @@ p {
   font-size: 11px;
   color: var(--muted);
 }
+/* 同类要求组成一组，空类别由组件决定不渲染。 */
 .field-group {
   margin-bottom: 20px;
   padding: 18px;
   border: 1px solid var(--line);
   border-radius: 9px;
 }
+/* 单条要求同时容纳序号、正文、来源入口和编辑操作。 */
 .field-row {
   position: relative;
   display: flex;
@@ -767,6 +807,7 @@ p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* 原文引用入口保持轻量按钮样式，并提供悬停反馈。 */
 .source-link {
   display: inline-flex;
   align-items: center;
@@ -815,6 +856,7 @@ p {
   color: var(--ink-soft);
   font-size: 12px;
 }
+/* 相同类型日期存在差异时使用独立提醒区域。 */
 .conflict-box {
   display: flex;
   gap: 10px;
@@ -842,6 +884,7 @@ p {
   top: 88px;
   align-self: start;
 }
+/* 右侧重要时间卡片与当前事项独立绑定。 */
 .timeline-card {
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1030,6 +1073,7 @@ p {
   font-size: 11px;
   color: var(--ink-soft);
 }
+/* 没有真实资料时展示导入入口，不填入演示通知。 */
 .empty-workspace {
   background: white;
   border: 1px solid var(--line);
@@ -1136,6 +1180,7 @@ p {
   line-height: 1.8;
   font-size: 13px;
 }
+/* 清单完成比例使用横向进度条和数字共同展示。 */
 .progress-line {
   display: flex;
   align-items: center;
@@ -1160,6 +1205,7 @@ p {
   font-weight: 500;
   color: var(--accent-text);
 }
+/* 待办行包含完成按钮、任务信息和编辑按钮。 */
 .task-row {
   display: flex;
   gap: 12px;
@@ -1200,12 +1246,14 @@ p {
   margin-top: 8px;
   color: var(--ink-soft);
 }
+/* 未确认建议单独标识，不能让用户误认为通知已核对。 */
 .task-draft {
   background: var(--rose-soft);
   color: var(--rose);
   border-radius: 3px;
   padding: 2px 4px;
 }
+/* 已由用户确认的任务使用独立标记。 */
 .task-confirmed {
   background: var(--accent-soft);
   color: var(--accent-text);
@@ -1225,6 +1273,7 @@ p {
   line-height: 1.9;
   margin: 14px 0;
 }
+/* 通知列表显示文档名称、页数和真实导入方式。 */
 .document-row {
   display: flex;
   gap: 12px;
@@ -1303,6 +1352,7 @@ p {
   color: var(--ink-soft);
   border-color: var(--line);
 }
+/* 问答历史采用独立滚动区域，滚动逻辑由组件控制。 */
 .messages {
   max-height: 580px;
   overflow-y: auto;
@@ -1344,6 +1394,7 @@ p {
   margin-top: 8px;
   color: var(--ink-soft);
 }
+/* 回答引用可逐个点击查看原文，与正文编号对应。 */
 .citations {
   display: flex;
   flex-wrap: wrap;
@@ -1362,6 +1413,7 @@ p {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
+/* 问题输入和发送或停止按钮排列在同一行。 */
 .question-form {
   display: flex;
   padding: 8px;
@@ -1396,6 +1448,7 @@ p {
   font-size: 11px;
   margin-top: 10px;
 }
+/* 弹窗和原文抽屉共用遮罩，层级高于工作台和侧栏。 */
 .modal-backdrop,
 .drawer-backdrop {
   position: fixed;
@@ -1408,6 +1461,7 @@ p {
   padding: 22px;
   backdrop-filter: blur(4px);
 }
+/* 弹窗约束最大尺寸并允许内部内容滚动。 */
 .modal {
   width: 540px;
   max-width: 100%;
@@ -1459,6 +1513,7 @@ p {
   accent-color: var(--accent);
   margin: 0 !important;
 }
+/* 导入模式和原文视图切换共用分段选择控件。 */
 .segmented {
   display: flex;
   padding: 3px;
@@ -1536,6 +1591,7 @@ p {
   align-items: stretch;
   justify-content: flex-end;
 }
+/* 原文抽屉从右侧显示，保持文档操作和正文分区。 */
 .source-drawer {
   width: 700px;
   max-width: 100%;
@@ -1604,6 +1660,7 @@ p {
   margin-bottom: 6px;
   color: var(--ink-soft);
 }
+/* 正文、PDF 和图片共享可滚动预览区域。 */
 .source-content {
   flex: 1;
   overflow: auto;
@@ -1629,6 +1686,7 @@ p {
   display: block;
   width: 100%;
 }
+/* PDF 使用同源文件接口嵌入，不暴露磁盘路径。 */
 .source-content iframe {
   width: 100%;
   height: 100%;
@@ -1640,6 +1698,7 @@ p {
   color: var(--ink-soft);
   padding-top: 12px;
 }
+/* 未登录页面与工作台分开布局。 */
 .login-page {
   min-height: 100vh;
   display: grid;
@@ -1686,6 +1745,7 @@ p {
 .spin {
   animation: spin 1.3s linear infinite;
 }
+/* 等待图标使用旋转动画，减少动态效果偏好会在后面覆盖。 */
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -1709,6 +1769,7 @@ p {
 .nav-scrim {
   display: none;
 }
+/* 宽屏显示介绍和账号表单，窄屏压缩为单列。 */
 .login-shell {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1750,31 +1811,40 @@ p {
   color: var(--accent-text);
   font-size: 13px;
 }
+/* 大屏增加正文呼吸空间，避免内容过分拉宽。 */
 @media (min-width: 1600px) {
+  /* 统一正文边距和最大展示范围。 */
   .main-content {
     padding-left: 44px;
     padding-right: 44px;
   }
+  /* 主资料区和右侧时间线分列，响应式断点下改为纵向。 */
   .content-grid {
     grid-template-columns: minmax(0, 1fr) 300px;
     gap: 28px;
   }
 }
+/* 中等屏幕缩小侧栏和栅格占用，保留主要操作可见。 */
 @media (max-width: 1250px) {
+  /* 桌面侧栏固定在左边，正文预留对应宽度；窄屏覆盖规则在后面。 */
   .sidebar {
     width: 216px;
     padding: 25px 13px 0;
   }
+  /* 正文外壳避开固定侧栏，包含顶栏和实际工作区。 */
   .main-shell {
     margin-left: 216px;
     width: calc(100% - 216px);
   }
+  /* 统一正文边距和最大展示范围。 */
   .main-content {
     padding: 25px;
   }
+  /* 顶栏展示位置与北京时间，不承载业务资料。 */
   .topbar {
     padding: 0 25px;
   }
+  /* 主资料区和右侧时间线分列，响应式断点下改为纵向。 */
   .content-grid {
     grid-template-columns: minmax(0, 1fr) 248px;
     gap: 20px;
@@ -1797,10 +1867,12 @@ p {
   .panel-body {
     padding: 20px;
   }
+  /* 要求、清单、原文和问答标签采用统一选中样式。 */
   .tabs {
     padding: 0 22px;
     gap: 24px;
   }
+  /* 同类要求组成一组，空类别由组件决定不渲染。 */
   .field-group {
     padding: 16px;
   }
@@ -1821,7 +1893,9 @@ p {
     margin-left: auto;
   }
 }
+/* 较窄桌面收拢辅助布局，让主资料区域保持可用宽度。 */
 @media (max-width: 1080px) {
+  /* 主资料区和右侧时间线分列，响应式断点下改为纵向。 */
   .content-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1847,7 +1921,9 @@ p {
     margin: 0;
   }
 }
+/* 移动端侧栏改为可展开导航，卡片和弹窗适应单列。 */
 @media (max-width: 760px) {
+  /* 桌面侧栏固定在左边，正文预留对应宽度；窄屏覆盖规则在后面。 */
   .sidebar {
     width: 240px;
     transform: translateX(-100%);
@@ -1868,6 +1944,7 @@ p {
     background: #12395655;
     z-index: 25;
   }
+  /* 正文外壳避开固定侧栏，包含顶栏和实际工作区。 */
   .main-shell {
     margin: 0;
     width: 100%;
@@ -1875,6 +1952,7 @@ p {
   .mobile-menu {
     display: grid;
   }
+  /* 顶栏展示位置与北京时间，不承载业务资料。 */
   .topbar {
     height: 60px;
     padding: 0 16px;
@@ -1891,6 +1969,7 @@ p {
     border: 0;
     padding: 0;
   }
+  /* 统一正文边距和最大展示范围。 */
   .main-content {
     padding: 24px 16px 16px;
   }
@@ -1915,6 +1994,7 @@ p {
     font-size: 10px;
     letter-spacing: 1px;
   }
+  /* 统计卡片采用栅格，窄屏规则会调整列数。 */
   .stats {
     gap: 9px;
     margin-bottom: 16px;
@@ -1978,6 +2058,7 @@ p {
     width: 100%;
     justify-content: space-between;
   }
+  /* 要求、清单、原文和问答标签采用统一选中样式。 */
   .tabs {
     padding: 0 17px;
     gap: 23px;
@@ -1988,9 +2069,11 @@ p {
   .panel-body {
     padding: 17px 14px;
   }
+  /* 同类要求组成一组，空类别由组件决定不渲染。 */
   .field-group {
     padding: 15px 12px;
   }
+  /* 单条要求同时容纳序号、正文、来源入口和编辑操作。 */
   .field-row {
     gap: 9px;
   }
@@ -2098,6 +2181,7 @@ p {
   .modal-backdrop {
     padding: 15px;
   }
+  /* 弹窗约束最大尺寸并允许内部内容滚动。 */
   .modal {
     padding: 23px;
     max-height: calc(100dvh - 30px);
@@ -2110,6 +2194,7 @@ p {
   .login-card input {
     font-size: 16px;
   }
+  /* 原文抽屉从右侧显示，保持文档操作和正文分区。 */
   .source-drawer {
     padding: 22px;
   }
@@ -2128,9 +2213,11 @@ p {
   .page-footer button {
     font-size: 10px;
   }
+  /* 未登录页面与工作台分开布局。 */
   .login-page {
     padding: 20px;
   }
+  /* 宽屏显示介绍和账号表单，窄屏压缩为单列。 */
   .login-shell {
     width: 440px;
     grid-template-columns: 1fr;
@@ -2158,6 +2245,7 @@ p {
     font-size: 23px;
   }
 }
+/* 小屏进一步缩减间距和按钮占用，避免横向溢出。 */
 @media (max-width: 420px) {
   .right-column {
     grid-template-columns: 1fr;
@@ -2185,6 +2273,7 @@ p {
     width: 100%;
   }
 }
+/* 尊重系统减少动态效果设置，限制动画和过渡。 */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -2195,6 +2284,7 @@ p {
   }
 }
 
+/* 网页导入单独展示链接和读取说明，实际抓取由后端完成。 */
 .url-import {
   padding: 24px;
   border: 1px solid var(--line);
@@ -2221,6 +2311,7 @@ p {
   color: var(--muted);
   font-size: 11px;
 }
+/* 网页来源展示原链接与抓取时间，和保存正文快照区分。 */
 .web-source {
   display: grid;
   gap: 8px;
@@ -2243,6 +2334,7 @@ p {
   line-height: 1.6;
 }
 @media (max-width: 600px) {
+  /* 网页导入单独展示链接和读取说明，实际抓取由后端完成。 */
   .url-import {
     padding: 18px;
   }
@@ -2277,6 +2369,7 @@ p {
   margin: 0 0 16px;
   color: var(--ink-soft);
 }
+/* 密码输入与可见性切换按钮共用一个容器。 */
 .password-input {
   position: relative;
   margin-top: 7px;
@@ -2296,6 +2389,7 @@ p {
   place-items: center;
   color: var(--muted);
 }
+/* 邮箱验证码输入框与获取按钮同行显示。 */
 .auth-code-row {
   display: flex;
   align-items: center;
@@ -2343,6 +2437,7 @@ p {
   color: var(--accent-text);
   font-size: 12px;
 }
+/* 最近事项选择和删除是两个独立点击区域，避免误触删除。 */
 .recent-entry {
   display: flex;
   align-items: center;
@@ -2391,6 +2486,7 @@ p {
   height: 30px;
   padding: 4px;
 }
+/* 整理存在遗漏时保留可见警告，不能被成功提示覆盖。 */
 .analysis-warning {
   display: flex;
   gap: 9px;
@@ -2409,6 +2505,7 @@ p {
 }
 
 /* 问答处理记录、引用和待办草稿。 */
+/* 问答步骤记录可以展开回看，运行中自动展开由组件控制。 */
 .workflow-trace {
   border: 1px solid var(--line);
   background: var(--secondary-wash);
@@ -2456,6 +2553,7 @@ p {
 .workflow-trace li.error > svg {
   color: var(--rose);
 }
+/* 回答里的待办草稿与已保存清单分开呈现。 */
 .action-proposals {
   border: 1px solid #c9e5f9;
   border-radius: 9px;
@@ -2547,6 +2645,7 @@ p {
   max-height: calc(100dvh - 32px);
   overflow-y: auto;
 }
+/* 个人条件采用栅格表单，空值和有效的零或否由组件区分。 */
 .profile-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2566,6 +2665,7 @@ p {
   color: inherit;
   font: inherit;
 }
+/* 资格核对独立成区，展示资料入口、匹配状态与原文依据。 */
 .eligibility-panel {
   border: 1px solid #dbe8f5;
   border-radius: 14px;
@@ -2634,6 +2734,7 @@ p {
 .eligibility-check strong {
   font-size: 13px;
 }
+/* 不同核对状态共享标记形状，仅状态颜色变化。 */
 .eligibility-badge {
   font-size: 12px;
   white-space: nowrap;
@@ -2655,6 +2756,7 @@ p {
   color: #8d6422;
   background: #fff4dc;
 }
+/* 过期、缺失和待人工核对提示保持可见。 */
 .eligibility-stale {
   display: flex;
   align-items: center;
@@ -2664,9 +2766,11 @@ p {
   line-height: 1.6;
 }
 @media (max-width: 560px) {
+  /* 个人条件采用栅格表单，空值和有效的零或否由组件区分。 */
   .profile-fields {
     grid-template-columns: 1fr;
   }
+  /* 资格核对独立成区，展示资料入口、匹配状态与原文依据。 */
   .eligibility-panel {
     padding: 14px;
   }

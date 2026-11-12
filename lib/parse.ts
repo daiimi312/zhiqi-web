@@ -9,11 +9,15 @@ async function parseTemporary(
   data: Buffer,
   mime: string,
 ): Promise<{ pages: string[]; mode: 'text' | 'ocr' | 'vision' }> {
+  // 纯文本直接按 UTF-8 解码，此入口最多读取前 80000 个字符。
   if (mime === 'text/plain')
     return { pages: [data.toString('utf8').slice(0, 80000)], mode: 'text' };
+  // 图片优先尝试已配置的图片识别服务，失败后转本地 OCR。
   if (mime.startsWith('image/')) {
+    // 只有接口密钥和图片模型都已配置时才发起远程图片识别。
     if (aiConfigured() && process.env.AI_VISION_MODEL) {
       try {
+        // 把通知图片与保留日期、表格的识别要求一起提交，只接收识别正文。
         const text = await completion(
           [
             {
@@ -33,13 +37,16 @@ async function parseTemporary(
           false,
           process.env.AI_VISION_MODEL,
         );
+        // 单张图片按一页返回，并保留识别来源标记。
         return { pages: [text], mode: 'vision' };
       } catch {
         /* 图片服务不可用时继续使用本地文字识别。 */
       }
     }
+    // 远程识别未启用或失败时，从临时图片文件读取本地识别结果。
     return { pages: [await ocr(file)], mode: 'ocr' };
   }
+  // 其余已被接口验证的文件类型按 PDF 处理。
   return parsePdf(file);
 }
 
@@ -48,12 +55,17 @@ async function parseTemporary(
  * 解析结果只返回文字页与识别方式，临时原文件无论成功失败都会删除。
  */
 export async function parseFile(data: Buffer, mime: string) {
+  // 为每次上传创建独立临时目录，避免不同用户文件互相覆盖。
   const dir = await mkdtemp(path.join(tmpdir(), 'zhiqi-'));
+  // 临时文件名由服务器固定，不直接使用用户上传的文件名。
   const file = path.join(dir, 'notice');
   try {
+    // 把上传字节写入仅当前系统用户可读写的文件。
     await writeFile(file, data, { mode: 0o600 });
+    // 等待解析完成再退出 try，确保 finally 不会过早删除文件。
     return await parseTemporary(file, data, mime);
   } finally {
+    // 无论识别成功还是失败，都删除临时原文件与目录。
     await rm(dir, { recursive: true, force: true });
   }
 }

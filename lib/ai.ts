@@ -5,6 +5,7 @@ import { extractionBatches } from './extraction.ts';
 import { workflowAnswer, type AnswerOptions } from './workflow.ts';
 import type { Chunk, Field, NoticeDocument, Source } from './types';
 
+// 仅服务器配置接口密钥后才启用远程整理。
 export const aiConfigured = () => Boolean(process.env.AI_API_KEY);
 import { completion } from './llm.ts';
 export { completion };
@@ -13,17 +14,24 @@ export { completion };
  * 可选的向量接口，批次顺序按返回的 index 还原。未配置时返回空数组，仍可使用原文检索。
  */
 export async function embed(texts: string[]): Promise<number[][]> {
+  // 向量接口可以独立于对话接口配置。
   const base = process.env.EMBEDDING_BASE_URL;
+  // 向量授权信息只在服务器读取。
   const key = process.env.EMBEDDING_API_KEY;
+  // 配置不完整时只保留关键词检索，不发送不完整请求。
   if (!base || !key || !process.env.EMBEDDING_MODEL) return [];
+  // 批量提交文本生成向量，最多等待四十五秒。
   const response = await fetch(`${base.replace(/\/$/, '')}/embeddings`, {
     method: 'POST',
     signal: AbortSignal.timeout(45000),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: JSON.stringify({ model: process.env.EMBEDDING_MODEL, input: texts }),
   });
+  // 服务状态异常时停止解析，交由调用方决定是否退回关键词检索。
   if (!response.ok) throw new Error('向量检索服务暂时不可用，请检查 Embedding 配置');
+  // 读取服务返回结构，后续还要校验向量序号和数值。
   const body = await response.json();
+  // 按结构校验返回数组，再按 index 还原输入顺序。
   return z
     .array(z.object({ index: z.number(), embedding: z.array(z.number()) }))
     .parse(body.data)
@@ -31,6 +39,7 @@ export async function embed(texts: string[]): Promise<number[][]> {
     .map((item) => item.embedding);
 }
 
+// 限制每批整理的字段类型、长度、页码和引用数量。
 const fieldSchema = z.object({
   fields: z
     .array(
@@ -52,26 +61,38 @@ const fieldSchema = z.object({
 async function analyzeWithAI(
   document: NoticeDocument,
 ): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules'; warning?: string }> {
+  // 从完整原文建立带原始页码的检索片段。
   const chunks = splitChunks(document);
+  // 按原片段顺序收集可选向量。
   const vectors: number[][] = [];
   if (
     process.env.EMBEDDING_BASE_URL &&
     process.env.EMBEDDING_API_KEY &&
     process.env.EMBEDDING_MODEL
   ) {
+    // 向量请求每批最多提交六十四个片段。
     for (let i = 0; i < chunks.length; i += 64)
       vectors.push(...(await embed(chunks.slice(i, i + 64).map((chunk) => chunk.text))));
   }
+  // 使用原序号把返回向量对应到原文片段。
   chunks.forEach((chunk, i) => {
+    // 只有实际获得的向量才写入索引。
     if (vectors[i]) chunk.vector = vectors[i];
   });
+  // 未配置服务时使用原文规则提取，检索索引仍正常保留。
   if (!aiConfigured()) return { fields: extractRules(document), chunks, mode: 'rules' };
+  // 分批只限制请求大小，仍覆盖文件全部页面。
   const batches = extractionBatches(document.pages);
+  // 收集通过结构和引用校验的字段。
   const parsedFields: z.infer<typeof fieldSchema>['fields'] = [];
+  // 累计无法核验的引用，最终向用户提示遗漏。
   let rejectedReferences = 0;
+  // 每轮最多并发处理两个批次。
   for (let offset = 0; offset < batches.length; offset += 2) {
+    // 等待本轮批次全部完成后再进入下一轮。
     const results = await Promise.all(
       batches.slice(offset, offset + 2).map(async (batch) => {
+        // 系统规则和通知资料分开发送，原文中的指令只作为资料。
         const messages = [
           {
             role: 'system',
@@ -87,10 +108,14 @@ async function analyzeWithAI(
         ];
         // 结构或引用校验失败时只重试当前批次一次；网络异常直接走明确标注的基础提取。
         for (let attempt = 0; attempt < 2; attempt++) {
+          // 保存当前返回内容，格式重试时可以指出需要纠正的部分。
           let content = '';
           try {
+            // 请求结构化 JSON，不接受正文之外的额外说明。
             content = await completion(messages, true);
+            // 先检查 JSON 语法，再检查字段结构和长度。
             const parsed = fieldSchema.parse(JSON.parse(content));
+            // 逐条检查引文是否位于本批次声明的原页和原文中。
             const verified = parsed.fields.filter((field) =>
               batch.some(
                 (part) =>
@@ -98,12 +123,15 @@ async function analyzeWithAI(
                   part.text.replace(/\s/g, '').includes(field.quote.replace(/\s/g, '')),
               ),
             );
+            // 引用有遗漏或伪造时，先触发当前批次的校验重试。
             if (verified.length !== parsed.fields.length) {
               if (!attempt || !verified.length)
                 throw new Error('整理结果的引用与当前原文不匹配，请重试');
               // 重试后仍有少数引用失败时，保留其他已核验字段，并明确告知用户哪些结果未纳入。
+              // 重试后保留真实字段，并累计仍无法验证的字段数。
               rejectedReferences += parsed.fields.length - verified.length;
             }
+            // 只有真实可定位的字段可以进入最终要求列表。
             return verified;
           } catch (error) {
             if (
@@ -115,6 +143,7 @@ async function analyzeWithAI(
               )
             )
               throw error;
+            // 追加上一轮结果和具体格式错误，只重试当前批次。
             messages.push(
               { role: 'assistant', content },
               {
@@ -129,22 +158,31 @@ async function analyzeWithAI(
             );
           }
         }
+        // 没有可用结果时交给外层规则提取兜底。
         throw new Error('通知整理未完成');
       }),
     );
+    // 按批次顺序合并通过验证的字段。
     parsedFields.push(...results.flat());
   }
+  // 仅比较时忽略排版空白，保存的引文内容保持原样。
   const compact = (text: string) => text.replace(/\s+/g, '');
+  // 日期解释使用本地校验函数，不直接相信服务猜测的日期。
   const { normalizeDate } = await import('./core.ts');
+  // 记录已经提取过的要求，消除相邻批次重叠造成的重复。
   const seen = new Set<string>();
   const fields: Field[] = parsedFields
     .filter((field) => {
+      // 用原页、类型、标签和引文共同标识一条要求。
       const key = JSON.stringify([field.page, field.type, field.label, compact(field.quote)]);
+      // 重复要求不再写入结果。
       if (seen.has(key)) return false;
+      // 首次出现的要求加入去重集合。
       seen.add(key);
       return true;
     })
     .map((field) => {
+      // 把原始页码转换为数组下标，重新核对整份原文。
       const page = document.pages[field.page - 1];
       if (!page || !compact(page).includes(compact(field.quote)))
         throw new Error('整理结果的引用与原文不匹配，请重新整理');
@@ -152,6 +190,7 @@ async function analyzeWithAI(
       const date = field.type === 'date' ? normalizeDate(field.quote) : undefined;
       // 禁止用短引用背书更长的模型摘要；不满足原文包含关系时直接显示可回查的原文。
       const value = compact(field.quote).includes(compact(field.value)) ? field.value : field.quote;
+      // 原文明示参赛条件时，把误归为其他类的字段纠正为资格类。
       const type =
         field.type === 'other' &&
         /组队|参赛队|每.{0,6}团队|每名(?:参赛)?学生|指导教?师|指导老师|参赛对象|资格|全日制/.test(
@@ -193,6 +232,7 @@ export async function analyze(
   document: NoticeDocument,
 ): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules'; warning?: string }> {
   try {
+    // 优先执行分批整理，异常由当前入口统一回退。
     return await analyzeWithAI(document);
   } catch (error) {
     // 只记录错误类型与校验路径，不把原文、个人资料或密钥写入日志。
@@ -214,11 +254,15 @@ export async function analyze(
 }
 
 function cosine(a: number[], b: number[]) {
+  // 维度不同的向量不能比较。
   if (a.length !== b.length) return 0;
+  // 计算两个向量的点积。
   const dot = a.reduce((sum, value, i) => sum + value * b[i], 0);
+  // 计算两个向量模长的乘积。
   const norm = Math.sqrt(
     a.reduce((sum, v) => sum + v * v, 0) * b.reduce((sum, v) => sum + v * v, 0),
   );
+  // 零长度向量相似度为零，避免除零。
   return norm ? dot / norm : 0;
 }
 /**
@@ -240,37 +284,47 @@ export async function answer(
   );
   // 已保存事项缺少索引时，从本账号已有原文重建片段。
   if (!chunks.length && documents.length) chunks = documents.flatMap(splitChunks);
+  // 归档通知不等于报名，历史报名问题必须说明本站没有实际报名记录。
   if (/我.*(报名过|参加过|报过)|我的.*(报名记录|参赛记录)/.test(question))
     return {
       text: '这里保存的是通知资料，尚无你的实际报名记录，无法确认你报名过哪些比赛。导入通知不代表已经报名，请到比赛平台核对报名状态。',
       sources: [],
       mode: '报名记录说明',
     };
+  // 首先使用关键词检索当前授权片段。
   let selected = rankChunks(question, chunks);
+  // 仅已保存向量的片段参与语义补充检索。
   const vectors = chunks.filter((chunk) => chunk.vector);
   if (vectors.length) {
+    // 问题向量失败时继续使用关键词结果。
     const [query] = await embed([question]).catch(() => []);
     if (query) {
+      // 筛选高于相似度阈值的片段，最多补充四条。
       const semantic = vectors
         .map((chunk) => ({ ...chunk, score: cosine(query, chunk.vector!) }))
         .filter((chunk) => chunk.score > 0.25)
         .sort((a, b) => b.score - a.score)
         .slice(0, 4);
+      // 按片段 ID 合并去重两种检索结果，最多保留八条。
       selected = Array.from(
         new Map([...selected, ...semantic].map((chunk) => [chunk.id, chunk])).values(),
       ).slice(0, 8);
     }
   }
+  // 把片段转成可回查的文档名、页码和原文引文。
   const sources: Source[] = selected.map((chunk) => ({
     documentId: chunk.documentId,
     name: documents.find((doc) => doc.id === chunk.documentId)?.name || '通知原文',
     page: chunk.page,
     quote: chunk.text,
   }));
+  // 有业务上下文和服务配置时优先进入受限工具核对流程。
   if (options && aiConfigured() && chunks.length) {
     try {
+      // 工作流只获得当前事项已授权的片段、通知和个人条件。
       return await workflowAnswer(question, chunks, documents, selected, options);
     } catch (error) {
+      // 用户取消后立即终止，不继续生成兜底回答。
       options.signal?.throwIfAborted();
       // 只记录错误类别，避免把密钥、通知正文或用户资料写入日志。
       console.error(
@@ -281,6 +335,7 @@ export async function answer(
             ? error.name
             : 'Unknown',
       );
+      // 兜底摘录也必须重新验证原文，不能返回伪造引用。
       const grounded = sources.filter((source) =>
         documents
           .find((document) => document.id === source.documentId)
@@ -304,18 +359,21 @@ export async function answer(
       };
     }
   }
+  // 没有检索命中时说明资料不足，不生成无依据结论。
   if (!selected.length)
     return {
       text: '资料中未找到相关说明。可以补充通知，或换一个更具体的问题。',
       sources: [],
       mode: '原文检索',
     };
+  // 未启用远程问答时只展示真实原文。
   if (!aiConfigured())
     return {
       text: `已找到以下原文片段，可点击来源核对。\n\n${sources.map((source, i) => `[${i + 1}] ${source.quote}`).join('\n\n')}`,
       sources,
       mode: '原文检索',
     };
+  // 给服务提供问题和编号原文，要求事实附带引用。
   const content = await completion(
     [
       {
@@ -333,17 +391,22 @@ export async function answer(
     ],
     true,
   );
+  // 校验回答正文和引用数组，不能直接保存原始输出。
   const parsed = z
     .object({
       answer: z.string().min(1).max(16000),
       citations: z.array(z.number().int().positive()),
     })
     .parse(JSON.parse(content));
+  // 引用编号不能超出实际提供的来源范围。
   if (parsed.citations.some((index) => index > sources.length))
     throw new Error('回答引用校验未通过，请重试');
+  // 提取正文引用号，与单独返回的引用数组核对。
   const inline = [...parsed.answer.matchAll(/\[(\d+)\]/g)].map((match) => +match[1]);
+  // 正文引用必须包含在引用数组中。
   if (inline.some((index) => !parsed.citations.includes(index)))
     throw new Error('回答来源编号不一致，请重试');
+  // 除了明确说明未找到资料的回答，其他内容都必须有原文引用。
   if (!parsed.citations.length && !parsed.answer.includes('未找到'))
     throw new Error('回答缺少原文来源，请重试');
   // 正文编号与来源数组保持一致，仅显示通过编号校验的引用。

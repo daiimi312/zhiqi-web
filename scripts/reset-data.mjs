@@ -7,10 +7,13 @@ import { readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { query, transaction, closeStore, dataDir } from '../lib/store.ts';
 
+// 必须明确传入全量清空标记，不能误运行后直接删数据。
 if (!process.argv.includes('--all-user-data')) {
   throw new Error('此操作会删除全部网站账号和资料，必须明确传入 --all-user-data。');
 }
+// 读取维护者明确指定的目标库名。
 const expected = process.argv.find((argument) => argument.startsWith('--database='))?.slice(11);
+// 从实际连接配置取得当前数据库名称，本地 SQLite 使用 local 标记。
 const actual = process.env.DATABASE_URL
   ? new URL(process.env.DATABASE_URL).pathname.slice(1)
   : 'local';
@@ -21,10 +24,12 @@ if (
 ) {
   throw new Error('必须用 --database=数据库名 指定当前应用数据库；本地开发使用 --database=local。');
 }
+// 拒绝把根目录或项目源码目录当作可清空的数据目录。
 if (dataDir === path.parse(dataDir).root || dataDir === process.cwd()) {
   throw new Error('数据目录配置不安全。');
 }
 
+// 只删除这里明确列出的业务表，不删除系统库或其他应用表。
 const tables = [
   'user_chunks',
   'user_workspaces',
@@ -34,22 +39,31 @@ const tables = [
   'rate_limits',
   'users',
 ];
+// 记录各表删除前数量，输出只含统计而不包含用户资料。
 const counts = {};
 try {
+  // 全部业务表在同一事务内清空，失败时不留下部分删除状态。
   await transaction(async () => {
+    // 按依赖顺序先删除索引、资料和会话，再删除账号。
     for (const table of tables) {
       // 表名来自固定白名单，不能由命令参数或网站输入拼接。
       const [row] = await query(`SELECT COUNT(*) AS total FROM ${table}`);
+      // 保存删除数量用于维护结果核对。
       counts[table] = Number(row.total);
+      // 表名来自固定列表，用户输入不能参与 SQL 表名拼接。
       await query(`DELETE FROM ${table}`);
     }
   });
 } finally {
+  // 数据库操作结束后释放连接，即使删除失败也执行。
   await closeStore();
 }
 // 只清理明确的数据目录；不跟随其中的符号链接到其他目录。
 for (const entry of await readdir(dataDir, { withFileTypes: true })) {
+  // 开发固定密钥保留，不能因清空业务资料而自动换钥。
   if (entry.name === '.encryption-key') continue;
+  // 只删除明确数据目录内的条目，不跟随符号链接删除外部目标。
   await rm(path.join(dataDir, entry.name), { recursive: true, force: true });
 }
+// 输出目标库和删除统计，清空后不会创建默认账号。
 console.log(JSON.stringify({ database: actual, removed: counts, defaultAccountsCreated: 0 }));
