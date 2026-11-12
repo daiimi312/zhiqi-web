@@ -2332,3 +2332,5 @@ p {
 /* 只展开待处理条件，通过项保留原文入口并默认收起。 */
 .eligibility-matched { margin-top: 14px; }
 .eligibility-matched > summary { cursor: pointer; color: var(--accent-text); font-size: 13px; padding: 7px 0; }
+.eligibility-original { margin: -10px 0 22px; }
+.eligibility-original > summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 7px 0; }

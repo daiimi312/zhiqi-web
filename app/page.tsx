@@ -188,7 +188,7 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
             <div className="extraction-note"><CheckCircle2 size={15} /><span>{current.extractionMode === 'ai' ? '已由模型整理' : '已按规则整理'} · 请结合原文核对关键信息</span><button onClick={() => openUpload(true)}>补充通知<Plus size={13} /></button></div>
             {conflicts.length > 0 && <div className="conflict-box"><AlertCircle size={17} /><div><strong>发现同类时间节点存在差异</strong><p>请对照各份通知确认适用日期，所有来源均已保留。</p></div></div>}
             <EligibilityPanel key={current.id} workspace={current} profile={profile} onEdit={() => setProfileDialog(true)} onWorkspace={update} onSource={showSource} />
-            {fieldGroup('eligibility', '通知资格要求', <ShieldCheck size={17} />)}
+            {current.fields.some(field => field.type === 'eligibility') && <details className="eligibility-original"><summary>查看全部资格原文</summary>{fieldGroup('eligibility', '原文资格条款', <ShieldCheck size={17} />)}</details>}
             {fieldGroup('material', '需要准备什么', <FileText size={17} />)}
             {fieldGroup('date', '重要时间节点', <CalendarDays size={17} />)}
             {fieldGroup('contact', '报名与联系', <MessageCircle size={17} />)}
