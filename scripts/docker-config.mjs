@@ -5,7 +5,7 @@ import { readFile, open } from 'node:fs/promises';
 const target = new URL('../.env.docker', import.meta.url);
 try {
   // 随机密码互不复用；模板可公开提交，生成的真实值只能保存在部署主机。
-  let content = await readFile(new URL('../.env.docker.example', import.meta.url), 'utf8');
+  let content = await readFile(new URL('../deploy/docker.env.example', import.meta.url), 'utf8');
   for (const name of ['MYSQL_PASSWORD', 'MYSQL_ROOT_PASSWORD', 'DATA_ENCRYPTION_KEY'])
     content = content.replace(
       new RegExp(`^${name}=$`, 'm'),

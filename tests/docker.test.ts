@@ -9,8 +9,9 @@ test('container configuration creates private unique credentials and never repla
   const directory = await mkdtemp(path.join(tmpdir(), 'zhiqi-docker-config-'));
   try {
     await mkdir(path.join(directory, 'scripts'));
+    await mkdir(path.join(directory, 'deploy'));
     await copyFile('scripts/docker-config.mjs', path.join(directory, 'scripts/docker-config.mjs'));
-    await copyFile('.env.docker.example', path.join(directory, '.env.docker.example'));
+    await copyFile('deploy/docker.env.example', path.join(directory, 'deploy/docker.env.example'));
     const run = () =>
       spawnSync(process.execPath, ['scripts/docker-config.mjs'], {
         cwd: directory,
