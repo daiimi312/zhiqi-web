@@ -279,6 +279,7 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
               用户名 / 邮箱
               <input
                 autoComplete="username"
+                placeholder="输入用户名/邮箱"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 required
