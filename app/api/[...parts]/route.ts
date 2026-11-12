@@ -12,6 +12,7 @@ import { parseFile } from '@/lib/parse';
 import { readWebPage } from '@/lib/web';
 import { calendar, draftTasks, splitChunks, normalizeDate } from '@/lib/core';
 import { newWorkspace } from '@/lib/workspace';
+import { reconcileFields } from '@/lib/reconcile';
 import type { NoticeDocument, Message } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -140,13 +141,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       const analysis = await analyze(document);
       return json(await mutateWorkspace(id, async current => {
         const previous = current.fields.filter(field => field.source.documentId === itemId);
-        const sameSource = (a: typeof previous[number], b: typeof previous[number]) => a.type === b.type && a.source.page === b.source.page && a.source.quote.replace(/\s/g, '') === b.source.quote.replace(/\s/g, '');
-        const replacement = analysis.fields.map(field => {
-          const old = previous.find(item => sameSource(item, field));
-          return old ? old.confirmed ? old : { ...field, id: old.id } : field;
-        });
         // 重试不能覆盖用户确认的字段，也不能重置已编辑的待办与完成状态。
-        replacement.push(...previous.filter(field => field.confirmed && !replacement.some(item => item.id === field.id)));
+        const replacement = reconcileFields(previous, analysis.fields);
         current.fields = [...current.fields.filter(field => field.source.documentId !== itemId), ...replacement];
         current.extractionMode = analysis.mode; current.analysisWarning = analysis.warning;
         const chunks = await getChunks(id);
