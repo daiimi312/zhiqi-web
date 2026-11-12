@@ -5,6 +5,7 @@ import { extractRules, splitChunks } from '../lib/core.ts';
 import { eventData, partialAnswer } from '../lib/events.ts';
 import { answer } from '../lib/ai.ts';
 import type { NoticeDocument } from '../lib/types.ts';
+import { emptyProfile } from '../lib/eligibility.ts';
 
 const documents: NoticeDocument[] = [
   { id: 'first', name: '首份通知', mime: 'text/plain', path: '', createdAt: '', mode: 'text', pages: ['报名截止：2026年11月18日。\n材料要求：提交项目文档和 MP4 视频。'] },
@@ -110,6 +111,28 @@ test('unverifiable final citations are rejected rather than stored as trusted an
     return request.tools ? Response.json({ choices: [{ message: { tool_calls: [] } }] }) : Response.json({ choices: [{ message: { content: '{"answer":"错误来源[99]","citations":[99]}' } }] });
   });
   await assert.rejects(workflowAnswer('视频要求', chunks, documents, [], { fields, tasks: [] }), /引用/);
+});
+
+test('eligibility questions always compare the server-owned profile, including providers ignoring forced tools', async t => {
+  const previous = process.env.AI_API_KEY; process.env.AI_API_KEY = 'synthetic-key';
+  t.after(() => { if (previous === undefined) delete process.env.AI_API_KEY; else process.env.AI_API_KEY = previous; });
+  const profile = { ...emptyProfile(), school: 'PRIVATE_CURRENT_SCHOOL', education: '本科' };
+  let checked = false;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    const request = JSON.parse(String(options.body));
+    if (request.tools) return Response.json({ choices: [{ message: { tool_calls: [] } }] });
+    const input = JSON.parse(request.messages[1].content);
+    if (input.sources) {
+      assert.ok(!JSON.stringify(input).includes(profile.school), '条件提取不需要发送个人资料');
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ groups: [{ label: '资格', conditions: [{ label: '本校要求', dimension: 'school', operator: 'review', values: [], documentId: 'second', page: 1, quote: '参赛对象：本校全日制在校学生。' }] }] }) } }] });
+    }
+    assert.equal(input.personalProfile.school, profile.school);
+    const result = input.tools.find((item: { tool: string }) => item.tool === 'check_eligibility').result;
+    assert.equal(result.status, 'review'); checked = true;
+    return Response.json({ choices: [{ message: { content: '{"answer":"本校与学籍条件仍需核对[1]，不能直接认定符合。","citations":[1]}' } }] });
+  });
+  const result = await workflowAnswer('我能参加吗', chunks, documents, [], { fields, tasks: [], profile });
+  assert.ok(checked); assert.ok(result.steps.some(step => step.id === 'local-eligibility'));
 });
 
 test('missing redundant citation arrays are recovered only from explicit valid inline references', async t => {

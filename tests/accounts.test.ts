@@ -15,7 +15,8 @@ if (process.env.TEST_MYSQL_URL) {
   process.env.DATABASE_URL = process.env.TEST_MYSQL_URL;
 } else delete process.env.DATABASE_URL;
 const { handleAuth, currentUser, hashPassword, verifyPassword, normalizeEmail, deliveryConfigured, AuthError } = await import('../lib/auth.ts');
-const { query, withOwner, saveWorkspace, listWorkspaces, getWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace, closeStore } = await import('../lib/store.ts');
+const { query, withOwner, saveWorkspace, listWorkspaces, getWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace, getProfile, saveProfile, closeStore } = await import('../lib/store.ts');
+const { emptyProfile } = await import('../lib/eligibility.ts');
 const { seal, unseal, digest } = await import('../lib/crypto.ts');
 
 test('accounts, verification, sessions, encrypted storage and per-user ownership', async t => {
@@ -113,6 +114,21 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       await withOwner(firstId, () => deleteWorkspace(workspaceId));
       assert.equal((await query('SELECT body FROM user_chunks WHERE workspace_id=?', [workspaceId])).length, 0);
     });
+    await t.test('personal eligibility profiles are encrypted and isolated even under concurrent access', async () => {
+      assert.equal(await withOwner(firstId, getProfile), null);
+      const first = { ...emptyProfile(), school: 'FIRST_PRIVATE_SCHOOL', education: '本科', updatedAt: new Date().toISOString() };
+      const second = { ...emptyProfile(), school: 'SECOND_PRIVATE_SCHOOL', education: '专科', updatedAt: new Date().toISOString() };
+      await Promise.all([withOwner(firstId, () => saveProfile(first)), withOwner(secondId, () => saveProfile(second))]);
+      await Promise.all(Array.from({ length: 16 }, (_, index) => withOwner(index % 2 ? firstId : secondId, async () => {
+        await new Promise(resolve => setTimeout(resolve, index % 3));
+        assert.deepEqual(await getProfile(), index % 2 ? first : second);
+      })));
+      for (const id of [firstId, secondId]) {
+        const row = (await query('SELECT body FROM user_profiles WHERE owner_id=?', [id]))[0];
+        assert.ok(!String(row.body).includes('PRIVATE_SCHOOL'));
+      }
+      await assert.rejects(getProfile(), /登录/);
+    });
     await t.test('forgotten username requires proof and codes cannot be replayed or used for another purpose', async () => {
       const registration = await code(email, 'register');
       await assert.rejects(auth('recover-username', registration), /验证码/);
@@ -141,7 +157,7 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       await assert.rejects(auth('recover-username', proof), (e: unknown) => e instanceof AuthError && e.status === 429);
     });
   } finally {
-    for (const id of [firstId, secondId].filter(Boolean)) { await query('DELETE FROM sessions WHERE user_id=?', [id]); await query('DELETE FROM users WHERE id=?', [id]); }
+    for (const id of [firstId, secondId].filter(Boolean)) { await query('DELETE FROM user_profiles WHERE owner_id=?', [id]); await query('DELETE FROM sessions WHERE user_id=?', [id]); await query('DELETE FROM users WHERE id=?', [id]); }
     if (workspaceId) { await query('DELETE FROM user_chunks WHERE workspace_id=?', [workspaceId]); await query('DELETE FROM user_workspaces WHERE id=?', [workspaceId]); }
     await closeStore(); await rm(directory, { recursive: true, force: true });
   }

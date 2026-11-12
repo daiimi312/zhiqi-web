@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 import path from 'node:path';
 import { dataDir, seal, unseal } from './crypto.ts';
-import type { Workspace, Chunk } from './types.ts';
+import type { Workspace, Chunk, PersonalProfile } from './types.ts';
 export { dataDir };
 const globals = globalThis as unknown as { zhiqiPool?: Pool; zhiqiLocal?: DatabaseSync; zhiqiReady?: Promise<void> };
 const connection = new AsyncLocalStorage<PoolConnection>();
@@ -32,6 +32,7 @@ async function init() {
     'CREATE TABLE IF NOT EXISTS rate_limits (id VARCHAR(64) PRIMARY KEY, count INTEGER NOT NULL, expires BIGINT NOT NULL)',
     `CREATE TABLE IF NOT EXISTS user_workspaces (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, body LONGTEXT NOT NULL${useMysql() ? ', INDEX workspace_owner (owner_id)' : ''})`,
     'CREATE TABLE IF NOT EXISTS user_chunks (workspace_id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS user_profiles (owner_id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL)',
   ];
   for (const sql of statements) await raw(sql);
 }
@@ -57,6 +58,16 @@ export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
   catch(e) { local().exec('ROLLBACK'); throw e; } finally { release(); }
 }
 const decode = <T>(value: unknown): T => JSON.parse(unseal(String(value)).toString());
+export async function getProfile(): Promise<PersonalProfile | null> {
+  const [row] = await query('SELECT body FROM user_profiles WHERE owner_id=?', [ownerId()]);
+  return row ? decode<PersonalProfile>(row.body) : null;
+}
+export async function saveProfile(profile: PersonalProfile) {
+  // 归属只取会话上下文，客户端不能指定别人的用户 ID；个人条件与通知采用相同加密方式。
+  const sql = useMysql() ? 'INSERT INTO user_profiles (owner_id,body) VALUES (?,?) ON DUPLICATE KEY UPDATE body=VALUES(body)' : 'INSERT INTO user_profiles (owner_id,body) VALUES (?,?) ON CONFLICT(owner_id) DO UPDATE SET body=excluded.body';
+  await query(sql, [ownerId(), seal(JSON.stringify(profile))]);
+  return profile;
+}
 export async function listWorkspaces(): Promise<Workspace[]> {
   return (await query('SELECT body FROM user_workspaces WHERE owner_id=?', [ownerId()])).map(row => decode<Workspace>(row.body)).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
 }

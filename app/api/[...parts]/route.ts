@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
 import { AuthError, currentUser, deliveryConfigured, unverifiedRegistration, handleAuth } from '@/lib/auth';
 import { seal, unseal } from '@/lib/crypto';
-import { withOwner, dataDir, listWorkspaces, getWorkspace, saveWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace } from '@/lib/store';
+import { withOwner, dataDir, listWorkspaces, getWorkspace, saveWorkspace, mutateWorkspace, insertChunks, getChunks, deleteWorkspace, getProfile, saveProfile } from '@/lib/store';
+import { profileSchema, emptyProfile, checkEligibility, eligibilityFingerprint } from '@/lib/eligibility';
 import { aiConfigured, analyze, answer } from '@/lib/ai';
 import { parseFile } from '@/lib/parse';
 import { readWebPage } from '@/lib/web';
@@ -41,6 +42,10 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     if (!user) throw new AuthError();
     // 后续事项、文件、索引和问答均在该用户范围内读取。
     return await withOwner(user.id, async () => {
+    if (resource === 'profile' && !id) {
+      if (method === 'GET') return json(await getProfile() || emptyProfile());
+      if (method === 'PUT') return json(await saveProfile({ ...profileSchema.parse(await request.json()), updatedAt: new Date().toISOString() }));
+    }
     if (resource === 'workspaces' && !id) {
       if (method === 'GET') return json(await listWorkspaces());
       if (method === 'POST') {
@@ -54,6 +59,18 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     }
     if (resource !== 'workspaces' || !id) return json({ error: '接口不存在' }, 404);
     const workspace = await getWorkspace(id);
+    if (action === 'eligibility') {
+      const profile = await getProfile() || emptyProfile();
+      if (method === 'GET') return json({ result: workspace.eligibility || null, stale: Boolean(workspace.eligibility && workspace.eligibility.fingerprint !== eligibilityFingerprint(workspace, profile)) });
+      if (method === 'POST') {
+        z.object({}).strict().parse(await request.json());
+        const result = await checkEligibility(workspace, profile);
+        return json(await mutateWorkspace(id, async current => {
+          if (result.fingerprint !== eligibilityFingerprint(current, await getProfile() || emptyProfile())) throw new Error('个人条件或通知已更新，请重新核对');
+          current.eligibility = result;
+        }));
+      }
+    }
     if (!action && method === 'GET') return json(workspace);
     if (!action && method === 'DELETE') {
       await deleteWorkspace(id);
@@ -119,6 +136,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     if (action === 'ask' && method === 'POST') {
       const { question } = z.object({ question: z.string().trim().min(2).max(1500) }).parse(await request.json());
       const chunks = await getChunks(id);
+      const profile = await getProfile() || emptyProfile();
       const save = (result: Omit<Message, 'id' | 'role'>) => mutateWorkspace(id, current => {
         current.messages.push({ id: randomUUID(), role: 'user', text: question }, { id: randomUUID(), role: 'assistant', ...result });
         current.messages = current.messages.slice(-60);
@@ -133,7 +151,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
             const send = (event: unknown) => { if (!closed && !abort.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); };
             void withOwner(user.id, async () => {
               try {
-                const result = await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks, signal: abort.signal, onEvent: send });
+                const result = await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks, profile, signal: abort.signal, onEvent: send });
                 abort.signal.throwIfAborted();
                 send({ type: 'result', workspace: await save(result) });
               } catch (error) {
@@ -145,7 +163,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
         });
         return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' } });
       }
-      return json(await save(await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks })));
+      return json(await save(await answer(question, chunks, workspace.documents, { fields: workspace.fields, tasks: workspace.tasks, profile })));
     }
     if (action === 'adopt-plan' && method === 'POST') {
       // 客户端只提交消息 ID，不能上传任意任务；采用前重新检查要求是否已更新。

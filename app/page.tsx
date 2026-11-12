@@ -5,8 +5,10 @@ import dynamic from 'next/dynamic';
 import { ArrowDownToLine, ArrowRight, ArrowUpRight, BookOpen, CalendarDays, Check, CheckCheck, CheckCircle2, ChevronRight,
   Circle, Clock3, FileText, FolderOpen, LayoutGrid, LoaderCircle, MessageCircle, Plus, Search, Send, ShieldCheck, Sparkles,
   UploadCloud, X, AlertCircle, Pencil, Trash2, Link2, LogOut, KeyRound } from 'lucide-react';
-import type { Field, Source, Status, Task, Workspace } from '@/lib/types';
+import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
 import AuthPanel from './auth-panel';
+import ProfileDialog from './profile-dialog';
+import EligibilityPanel from './eligibility-panel';
 const ChatPanel = dynamic(() => import('./chat-panel'), { loading: () => <div className="small-empty">正在打开通知问答…</div> });
 
 type Tab = 'overview' | 'tasks' | 'documents' | 'chat';
@@ -56,6 +58,8 @@ export default function Home() {
 
 function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSessionChanged: () => Promise<void> }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [profile, setProfile] = useState<PersonalProfile>();
+  const [profileDialog, setProfileDialog] = useState(false);
   const [activeId, setActiveId] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
   const [busy, setBusy] = useState('');
@@ -96,7 +100,8 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
     finally { setBusy(''); }
   }
   async function load() {
-    const items = await api<Workspace[]>('workspaces');
+    const [items, personal] = await Promise.all([api<Workspace[]>('workspaces'), api<PersonalProfile>('profile')]);
+    setProfile(personal);
     setWorkspaces(items); setActiveId(previous => items.some(item => item.id === previous) ? previous : items[0]?.id || '');
   }
   useEffect(() => { run('正在打开工作台', load); }, []); // Initial load only.
@@ -156,7 +161,7 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
         <button className={tab === 'documents' ? 'nav-item active' : 'nav-item'} onClick={() => { setTab('documents'); setMobileNav(false); }}><FolderOpen size={17} />通知资料</button></nav>
       <div className="sidebar-section">最近事项<button aria-label="新建事项" onClick={() => openUpload()}><Plus size={16} /></button></div>
       <div className="recent-list">{workspaces.slice(0, 8).map(item => <div key={item.id} className={`recent-entry ${item.id === activeId ? 'selected' : ''}`}><button className="recent-item" onClick={() => { setActiveId(item.id); setSource(undefined); setTab('overview'); setMobileNav(false); }}><span className="mini-square" /><span>{item.title}</span></button><button className="recent-delete" aria-label={`删除事项${item.title}`} title="删除事项" disabled={!!busy} onClick={() => { setError(''); setDeleteTarget(item); }}><Trash2 size={14} /></button></div>)}{!workspaces.length && <span className="sidebar-muted">你的下一个计划，从这里开始</span>}</div>
-      <div className="sidebar-bottom"><div className="profile"><span className="avatar">{status.user?.username.slice(0, 1).toUpperCase()}</span><div><strong>{status.user?.username} 的工作空间</strong></div><button className="icon-button" aria-label="修改密码" title="修改密码" onClick={() => { setError(''); setCurrentPassword(''); setNewPassword(''); setPasswordDialog(true); }}><KeyRound size={15} /></button><button className="icon-button" aria-label="退出登录" title="退出登录" onClick={() => run('正在退出', async () => { await api('auth/logout', { method: 'POST', body: '{}' }); setWorkspaces([]); setSource(undefined); await onSessionChanged(); })}><LogOut size={15} /></button></div></div>
+      <div className="sidebar-bottom"><div className="profile"><span className="avatar">{status.user?.username.slice(0, 1).toUpperCase()}</span><div><strong>{status.user?.username} 的工作空间</strong></div><button className="icon-button" aria-label="个人条件" title="个人条件" disabled={!profile} onClick={() => setProfileDialog(true)}><ShieldCheck size={15} /></button><button className="icon-button" aria-label="修改密码" title="修改密码" onClick={() => { setError(''); setCurrentPassword(''); setNewPassword(''); setPasswordDialog(true); }}><KeyRound size={15} /></button><button className="icon-button" aria-label="退出登录" title="退出登录" onClick={() => run('正在退出', async () => { await api('auth/logout', { method: 'POST', body: '{}' }); setWorkspaces([]); setSource(undefined); await onSessionChanged(); })}><LogOut size={15} /></button></div></div>
     </aside>
 
     <div className="main-shell"><header className="topbar"><div className="breadcrumb"><button className="icon-button mobile-menu" aria-label="展开菜单" onClick={() => setMobileNav(!mobileNav)}><LayoutGrid size={18} /></button><span>工作空间</span><ChevronRight size={13} /><strong>我的工作台</strong></div><div className="topbar-right"><span className="today">{today()}</span><span className="connection"><i />{status?.ai ? 'DeepSeek 已就绪' : '基础整理模式'}</span></div></header>
@@ -180,7 +185,8 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
           {tab === 'overview' && <div className="panel-body">{current.analysisWarning && <div className="analysis-warning" role="status"><AlertCircle size={16} /><p>{current.analysisWarning}</p></div>}{current.documents.length === 0 ? <div className="small-empty"><UploadCloud size={28} /><p>事项已创建，导入通知后即可整理要求。</p><button className="button secondary" onClick={() => openUpload(true)}>导入通知</button></div> : <>
             <div className="extraction-note"><CheckCircle2 size={15} /><span>{current.extractionMode === 'ai' ? '已由模型整理' : '已按规则整理'} · 请结合原文核对关键信息</span><button onClick={() => openUpload(true)}>补充通知<Plus size={13} /></button></div>
             {conflicts.length > 0 && <div className="conflict-box"><AlertCircle size={17} /><div><strong>发现同类时间节点存在差异</strong><p>请对照各份通知确认适用日期，所有来源均已保留。</p></div></div>}
-            {fieldGroup('eligibility', '我是否符合条件', <ShieldCheck size={17} />)}
+            <EligibilityPanel key={current.id} workspace={current} profile={profile} onEdit={() => setProfileDialog(true)} onWorkspace={update} onSource={showSource} />
+            {fieldGroup('eligibility', '通知资格要求', <ShieldCheck size={17} />)}
             {fieldGroup('material', '需要准备什么', <FileText size={17} />)}
             {fieldGroup('date', '重要时间节点', <CalendarDays size={17} />)}
             {fieldGroup('contact', '报名与联系', <MessageCircle size={17} />)}
@@ -217,6 +223,7 @@ function WorkspaceHome({ status, onSessionChanged }: { status: Status; onSession
 
     {editField && <div className="modal-backdrop"><section className="modal compact" role="dialog" aria-modal="true" aria-label="核对要求"><div className="modal-header"><h2>核对通知要求</h2><button className="icon-button" aria-label="关闭要求编辑" onClick={() => setEditField(undefined)}><X size={20} /></button></div><p className="subtle-note">原文依据</p><blockquote>{editField.source.quote}</blockquote><form onSubmit={event => { event.preventDefault(); run('正在保存核对结果', async () => { update(await api<Workspace>(`workspaces/${current?.id}/fields/${editField.id}`, { method: 'PATCH', body: JSON.stringify({ value: editField.value, confirmed: true }) })); setEditField(undefined); }); }}><label>确认后的要求<textarea rows={5} value={editField.value} onChange={e => setEditField({ ...editField, value: e.target.value })} required maxLength={600} /></label><button className="button primary full" disabled={!!busy}>已核对原文，保存<Check size={16} /></button></form></section></div>}
 
+    {profileDialog && profile && <ProfileDialog profile={profile} onSaved={setProfile} onClose={() => setProfileDialog(false)} />}
     {passwordDialog && <div className="modal-backdrop"><section className="modal compact" role="dialog" aria-modal="true" aria-label="修改密码"><div className="modal-header"><h2>修改密码</h2><button className="icon-button" aria-label="关闭修改密码" onClick={() => setPasswordDialog(false)} disabled={!!busy}><X size={20} /></button></div><form onSubmit={event => { event.preventDefault(); run('正在更新密码', async () => { await api('auth/change-password', { method: 'POST', body: JSON.stringify({ currentPassword, password: newPassword }) }); setPasswordDialog(false); setCurrentPassword(''); setNewPassword(''); setNotice('密码已更新，其他设备已退出登录。'); }); }}><label>原密码<input type="password" autoComplete="current-password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} required maxLength={128} /></label><label>新密码<input type="password" autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)} placeholder="10—128 位密码" minLength={10} maxLength={128} required /></label>{error && <p role="alert" className="error-text">{error}</p>}<button className="button primary full" disabled={!!busy}>更新密码<Check size={16} /></button></form></section></div>}
     {deleteTarget && <div className="modal-backdrop"><section className="modal compact" role="dialog" aria-modal="true" aria-label="删除事项"><h2>删除这个事项？</h2><p className="subtle-note">将删除「{deleteTarget.title}」及其关联通知、待办和问答记录。</p>{error && <p role="alert" className="error-text">{error}</p>}<div className="task-actions"><button className="button secondary" disabled={!!busy} onClick={() => setDeleteTarget(undefined)}>保留事项</button><button className="button danger" disabled={!!busy} onClick={() => run('正在删除', async () => { await api(`workspaces/${deleteTarget.id}`, { method: 'DELETE' }); setDeleteTarget(undefined); setSource(undefined); await load(); })}>删除事项</button></div></section></div>}
 
