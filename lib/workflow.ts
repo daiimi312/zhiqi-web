@@ -48,7 +48,7 @@ export async function workflowAnswer(question: string, chunks: Chunk[], document
         const number = reference(check.source); if (!number) complete = false;
         return { label: check.label, actual: check.actual, expected: check.expected, status: check.status, number };
       }).filter(check => check.number) }));
-      return { status: complete ? result.status : 'review', groups, complete, warning: result.warning, requiresUserReview: true };
+      return { status: complete ? result.status : 'review', groups, selection: result.selection, complete, warning: result.warning, requiresUserReview: true };
     }
     if (name === 'compare_deadlines') {
       const dates = options.fields.filter(field => field.type === 'date').flatMap(field => {

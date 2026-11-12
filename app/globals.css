@@ -2328,3 +2328,7 @@ p {
   .eligibility-actions { width: 100%; }
   .eligibility-actions .button { flex: 1; justify-content: center; }
 }
+
+/* 只展开待处理条件，通过项保留原文入口并默认收起。 */
+.eligibility-matched { margin-top: 14px; }
+.eligibility-matched > summary { cursor: pointer; color: var(--accent-text); font-size: 13px; padding: 7px 0; }

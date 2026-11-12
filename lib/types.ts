@@ -20,7 +20,7 @@ export type PersonalProfile = {
 };
 export type EligibilityStatus = 'match' | 'mismatch' | 'missing' | 'review';
 export type EligibilityCheck = { label: string; field: string; actual: string; expected: string; status: EligibilityStatus; source: Source };
-export type EligibilityResult = { fingerprint: string; checkedAt: string; mode: 'ai' | 'rules'; status: EligibilityStatus; warning?: string; groups: { label: string; status: EligibilityStatus; checks: EligibilityCheck[] }[] };
+export type EligibilityResult = { fingerprint: string; checkedAt: string; mode: 'ai' | 'rules'; status: EligibilityStatus; warning?: string; selection?: { state: 'matched' | 'missing' | 'none' | 'ambiguous'; label?: string; missing?: string[] }; groups: { label: string; status: EligibilityStatus; checks: EligibilityCheck[] }[] };
 export type Workspace = {
   id: string; title: string; category: string; createdAt: string; updatedAt: string;
   documents: NoticeDocument[]; fields: Field[]; tasks: Task[]; messages: Message[];
