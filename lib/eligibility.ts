@@ -176,10 +176,9 @@ function sourceSupports(condition: Condition) {
     );
     const countQuote = scoped.length ? scoped.join('，') : quote;
     // 院校的参赛队名额不是队内人数，不能用“两个参赛队”去比较队员人数。
-    if (
-      key === 'teamSize' &&
-      !/人数|[\d一二三四五六七八九].{0,5}(?:人|名学生|名队员)/.test(countQuote)
-    )
+    if (key === 'teamSize' && !/人数|[\d一二三四五六七八九].{0,5}(?:人|名)/.test(countQuote))
+      return false;
+    if (key === 'teamSize' && /指导/.test(countQuote) && !/学生|队员|\d\s*人/.test(countQuote))
       return false;
     // 把简单中文数字转换后收集引文中实际出现的人数。
     const numbers =
