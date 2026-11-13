@@ -68,9 +68,6 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
         </span>
         <h1>初始化知期</h1>
         <p>创建管理员并配置模型服务，暂不需要邮箱。</p>
-        <a href="/deploy.html" target="_blank" rel="noreferrer">
-          查看完整部署说明 ↗
-        </a>
         <label>
           部署密钥
           <input

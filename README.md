@@ -21,7 +21,7 @@ npm run dev
 
 ## 提交和发布
 
-完整网页手册见 [部署手册](public/deploy.html)，网站启动后也可直接访问 `/deploy.html`，无需登录。Docker 打包及独立 MySQL 部署见 [Docker 部署](docs/Docker部署.md)。
+独立网页手册见 [部署指南.html](docs/部署指南.html)，双击打开，不挂在知期网站中。Docker 打包及独立 MySQL 部署见 [Docker 部署](docs/Docker部署.md)。
 
 已经配置私有远端 `deploy`，地址为 `deploy-server:/srv/git/example-app.git`。SSH 专用密钥位于本机 `~/.ssh/id_ed25519_zhiqi_deploy`，不放入项目。
 
@@ -69,7 +69,7 @@ npm test
 | `lib/installation.ts`、`lib/mail-admin.ts` | 首次部署、部署管理员权限与网页邮箱配置             |
 | `lib/site-settings.ts`                     | 站点配置加密读写                                   |
 | `lib/model-*.ts`、`app/model-*.tsx`        | 模型厂商选项、初始化验证、运行配置隔离与管理员设置 |
-| `public/deploy.html`                       | 可离线阅读的详细部署网页                           |
+| `docs/部署指南.html`                       | 独立 HTML 部署教程，不随网站发布                   |
 | `lib/store.ts`、`lib/crypto.ts`            | 用户隔离、事务和数据加密                           |
 | `lib/parse.ts`、`lib/pdf.ts`、`lib/web.ts` | 文件与公开网页读取                                 |
 | `lib/eligibility.ts`                       | 分组匹配与资格逐项比较                             |

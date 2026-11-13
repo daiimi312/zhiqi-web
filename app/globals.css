@@ -2383,8 +2383,7 @@ p {
 .model-settings-modal {
   width: min(100%, 620px);
 }
-.model-fields a,
-.setup-card > a {
+.model-fields a {
   color: #1492e6;
   font-size: 14px;
 }

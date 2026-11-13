@@ -9,8 +9,6 @@
 !app/**
 !lib/
 !lib/**
-!public/
-!public/**
 !scripts/
 !scripts/setup.mjs
 !scripts/check-mail.mjs
