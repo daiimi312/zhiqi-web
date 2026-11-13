@@ -5,6 +5,25 @@ import { isIP } from 'node:net';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { load } from 'cheerio';
 import ipaddr from 'ipaddr.js';
+import { z } from 'zod';
+import { publicTrack } from './browser-web.ts';
+
+// 页面根据固定故障代号决定是否尝试浏览器读取，不把登录或参数错误误当成网络故障。
+export class WebReadError extends Error {
+  readonly code: 'WEB_NETWORK_UNAVAILABLE' | 'WEB_TIMEOUT' | 'WEB_DNS_FAILED';
+  constructor(code: WebReadError['code'], message: string) {
+    super(message);
+    this.name = 'WebReadError';
+    this.code = code;
+  }
+}
+export type WebSnapshot = {
+  title: string;
+  text: string;
+  url: string;
+  fetchedAt: string;
+  retrieval: 'server' | 'browser';
+};
 
 // 分别限制原始下载和解压后正文大小为 4 MiB。
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -252,7 +271,7 @@ async function download(url: URL, signal: AbortSignal) {
 /**
  * 读取可公开访问的页面并保存正文快照及最终链接。动态页面缺少正文时明确提示用户粘贴或上传。
  */
-export async function readWebPage(input: string) {
+export async function readWebPage(input: string): Promise<WebSnapshot> {
   // 入口先校验用户提供的原链接。
   let url = webpageUrl(input);
   // DNS、下载和跳转共享二十五秒总超时。
@@ -289,6 +308,7 @@ export async function readWebPage(input: string) {
         title: String(payload.data.name || '比赛通知').slice(0, 160),
         url: url.href,
         fetchedAt: new Date().toISOString(),
+        retrieval: 'server',
       };
     }
     // 最多跟随四次跳转，第五次仍跳转则结束。
@@ -324,16 +344,60 @@ export async function readWebPage(input: string) {
       if (extracted.text.length > MAX_TEXT)
         throw new Error('网页正文超过 8 万字，请粘贴需要整理的通知正文');
       // 保留最终链接和抓取时间，便于回查当次正文快照。
-      return { ...extracted, url: url.href, fetchedAt: new Date().toISOString() };
+      return {
+        ...extracted,
+        url: url.href,
+        fetchedAt: new Date().toISOString(),
+        retrieval: 'server',
+      };
     }
     // 超过跳转预算就停止，不追踪无限重定向。
     throw new Error('网页跳转次数过多，请使用最终页面链接');
   } catch (error) {
     // 超时返回可重试或粘贴正文的提示。
-    if (signal.aborted) throw new Error('网页读取超时，请稍后重试或粘贴正文');
+    if (signal.aborted)
+      throw new WebReadError('WEB_TIMEOUT', '服务器读取网页超时，请重试或改用粘贴正文');
     // 明确的中文业务错误原样保留。
     if (error instanceof Error && /[\u4e00-\u9fff]/.test(error.message)) throw error;
     // 其余网络内部细节不公开，转换成用户能理解的连接错误。
-    throw new Error('无法连接该网页，请确认链接可公开访问，或改用粘贴正文');
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN')
+      throw new WebReadError('WEB_DNS_FAILED', '服务器暂时无法解析网页地址，请重试或改用粘贴正文');
+    throw new WebReadError(
+      'WEB_NETWORK_UNAVAILABLE',
+      '服务器暂时无法连接该网页，请重试或改用粘贴正文',
+    );
   }
+}
+
+/** 浏览器提交的内容按用户提供的快照处理；只允许固定平台、同赛道，并重新清理 HTML。 */
+export function readBrowserWebPage(input: string, snapshot: string): WebSnapshot {
+  const url = webpageUrl(input);
+  const track = publicTrack(url.href);
+  if (!track) throw new Error('此链接不支持浏览器网页快照，请粘贴正文');
+  if (Buffer.byteLength(snapshot) > MAX_BYTES)
+    throw new Error('网页快照超过 4 MB，请粘贴需要整理的部分');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(snapshot);
+  } catch {
+    throw new Error('网页快照格式无效，请重新读取');
+  }
+  const result = z
+    .object({
+      trackId: z.literal(track.id),
+      title: z.string().max(160),
+      html: z.string().min(1).max(MAX_BYTES),
+    })
+    .strict()
+    .safeParse(parsed);
+  if (!result.success) throw new Error('网页快照与链接不匹配，请重新读取');
+  const extracted = extractWebText(`<html><body><main>${result.data.html}</main></body></html>`);
+  return {
+    ...extracted,
+    title: result.data.title.trim() || '比赛通知',
+    url: track.source,
+    fetchedAt: new Date().toISOString(),
+    retrieval: 'browser',
+  };
 }

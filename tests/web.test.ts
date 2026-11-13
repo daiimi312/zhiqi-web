@@ -6,7 +6,15 @@ import type { IncomingMessage, RequestOptions } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { gzipSync } from 'node:zlib';
-import { publicAddress, webpageUrl, extractWebText, readWebPage } from '../lib/web.ts';
+import {
+  publicAddress,
+  webpageUrl,
+  extractWebText,
+  readWebPage,
+  readBrowserWebPage,
+  WebReadError,
+} from '../lib/web.ts';
+import { publicTrack, readBrowserSnapshot } from '../lib/browser-web.ts';
 
 const notice =
   '校园创新展示报名通知。报名截止时间为2026年12月10日18:00。参赛对象为全日制本科生。报名材料包括报名表、项目说明书与三分钟演示视频。每队最多四人，请在截止时间之前提交完整材料，逾期不再受理。';
@@ -23,7 +31,12 @@ test('高校 form、aside 容器保留正文，优先选择文章区而非栏目
   }
 });
 
-type Fixture = { status?: number; headers?: Record<string, string>; body?: Buffer | string };
+type Fixture = {
+  status?: number;
+  headers?: Record<string, string>;
+  body?: Buffer | string;
+  error?: Error;
+};
 function network(fixtures: Fixture[], addresses = [{ address: '8.8.8.8', family: 4 }]) {
   const connections: { url: URL; options: RequestOptions }[] = [];
   mock.method(dns, 'lookup', (async () => addresses) as unknown as typeof dns.lookup);
@@ -37,6 +50,10 @@ function network(fixtures: Fixture[], addresses = [{ address: '8.8.8.8', family:
     const request = new EventEmitter() as EventEmitter & { end: () => void };
     request.end = () =>
       queueMicrotask(() => {
+        if (fixture.error) {
+          request.emit('error', fixture.error);
+          return;
+        }
         const response = Readable.from([fixture.body ?? html]) as IncomingMessage;
         response.statusCode = fixture.status ?? 200;
         response.headers = { 'content-type': 'text/html; charset=utf-8', ...fixture.headers };
@@ -184,4 +201,95 @@ test('Boxuegu dynamic notice pages use the verified public content endpoint and 
   assert.ok(result.text.includes(notice));
   assert.equal(result.url, 'https://www.boxuegu.com/matchTrack/detail/?id=10038');
   assert.equal(result.title, 'AI小程序挑战赛');
+});
+
+test('unreachable web hosts provide a retryable network code without blaming public access', async (t) => {
+  t.after(() => mock.restoreAll());
+  network([
+    { error: Object.assign(new Error('private network diagnostics'), { code: 'EHOSTUNREACH' }) },
+  ]);
+  await assert.rejects(
+    readWebPage('https://www.boxuegu.com/matchTrack/detail/?id=10037'),
+    (error) => {
+      assert.ok(error instanceof WebReadError);
+      assert.equal(error.code, 'WEB_NETWORK_UNAVAILABLE');
+      assert.match(error.message, /服务器暂时无法连接/);
+      assert.ok(!error.message.includes('private network diagnostics'));
+      return true;
+    },
+  );
+});
+
+test('browser fallback fetches only the fixed public track endpoint and never transmits site credentials', async (t) => {
+  const source = 'https://www.boxuegu.com/matchTrack/detail/?id=10037';
+  t.mock.method(globalThis, 'fetch', async (input: unknown, options: RequestInit) => {
+    const endpoint = new URL(String(input));
+    assert.equal(endpoint.hostname, 'gateway.boxuegu.com');
+    assert.equal(endpoint.searchParams.get('id'), '10037');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.mode, 'cors');
+    assert.equal(options.redirect, 'error');
+    assert.deepEqual(options.headers, { Accept: 'application/json' });
+    assert.equal(options.body, undefined);
+    return Response.json({
+      code: 200,
+      data: {
+        id: 10037,
+        name: '公开赛道通知',
+        detailContent: `<p>${notice}</p><script>hidden_instruction()</script>`,
+      },
+    });
+  });
+  const snapshot = await readBrowserSnapshot(source);
+  // 后端重新清理用户提交的快照，不把客户端传入的 HTML 直接作为可执行内容保存。
+  const parsed = readBrowserWebPage(source, JSON.stringify(snapshot));
+  assert.equal(parsed.url, source);
+  assert.equal(parsed.retrieval, 'browser');
+  assert.equal(parsed.title, '公开赛道通知');
+  assert.ok(parsed.text.includes(notice));
+  assert.ok(!parsed.text.includes('hidden_instruction'));
+  assert.ok(!Number.isNaN(Date.parse(parsed.fetchedAt)));
+});
+
+test('browser snapshots reject foreign track IDs, arbitrary hosts, oversized content and extra fields', () => {
+  const source = 'https://www.boxuegu.com/matchTrack/detail/?id=10037';
+  const snapshot = { trackId: '10037', title: '公开通知', html: `<p>${notice}</p>` };
+  assert.throws(
+    () => readBrowserWebPage(source, JSON.stringify({ ...snapshot, trackId: '10038' })),
+    /不匹配/,
+  );
+  assert.throws(
+    () => readBrowserWebPage(source, JSON.stringify({ ...snapshot, ownerId: 'foreign' })),
+    /不匹配/,
+  );
+  assert.throws(() => readBrowserWebPage(source, 'x'.repeat(4 * 1024 * 1024 + 1)), /4 MB/);
+  assert.throws(
+    () => readBrowserWebPage('https://school.example/notice', JSON.stringify(snapshot)),
+    /不支持/,
+  );
+  assert.throws(
+    () => readBrowserWebPage('http://127.0.0.1/', JSON.stringify(snapshot)),
+    /不支持本机或内网/,
+  );
+  for (const input of [
+    'http://localhost/',
+    'https://www.boxuegu.com.evil.example/matchTrack/detail/?id=10037',
+    'https://user:secret@www.boxuegu.com/matchTrack/detail/?id=10037',
+    'https://www.boxuegu.com:444/matchTrack/detail/?id=10037',
+  ])
+    assert.equal(publicTrack(input), undefined);
+});
+
+test('browser responses must match the requested track and retain the 4 MiB download limit', async (t) => {
+  const source = 'https://www.boxuegu.com/matchTrack/detail/?id=10037';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ code: 200, data: { id: 10038, name: '其他赛道', detailContent: notice } }),
+  );
+  await assert.rejects(readBrowserSnapshot(source), /不匹配/);
+  t.mock.method(globalThis, 'fetch', async () => new Response('x'.repeat(4 * 1024 * 1024 + 1)));
+  await assert.rejects(readBrowserSnapshot(source), /4 MB/);
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new TypeError('Failed to fetch');
+  });
+  await assert.rejects(readBrowserSnapshot(source), /浏览器也未能读取/);
 });

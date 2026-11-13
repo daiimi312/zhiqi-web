@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
 import { conflictingDates } from '@/lib/notice-rules';
+import { browserRetryCodes, publicTrack, readBrowserSnapshot } from '@/lib/browser-web';
 import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_MAX_LENGTH,
@@ -100,7 +101,9 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
     // 会话失效时通知根组件卸载旧账号工作台。
     if (response.status === 401) window.dispatchEvent(new Event('zhiqi-session-expired'));
     // 把失败转给当前操作的错误区，不静默吞掉。
-    throw new Error(data.error || '请求失败，请稍后再试');
+    throw Object.assign(new Error(data.error || '请求失败，请稍后再试'), {
+      code: typeof data.code === 'string' ? data.code : undefined,
+    });
   }
   // 返回服务器实际保存的数据，页面不自行假设成功。
   return data;
@@ -417,8 +420,34 @@ function WorkspaceHome({
           // 为粘贴正文附上用户名称或默认展示名。
           form.set('name', name || '粘贴的通知');
         }
+        let imported: Workspace;
+        try {
+          // 优先由服务器读取，浏览器只在明确的网络故障后尝试备用路径。
+          imported = await api<Workspace>(`workspaces/${id}/documents`, {
+            method: 'POST',
+            body: form,
+          });
+        } catch (reason) {
+          const code = (reason as Error & { code?: string })?.code;
+          if (
+            uploadMode !== 'url' ||
+            !code ||
+            !browserRetryCodes.has(code) ||
+            !publicTrack(url.trim())
+          )
+            throw reason;
+          setBusy('正在通过浏览器读取网页…');
+          // 固定公开接口不携带任何本站账号信息或服务 Key；返回内容仍由服务器重新清理与校验。
+          const snapshot = await readBrowserSnapshot(url.trim());
+          form.set('browserSnapshot', JSON.stringify(snapshot));
+          setBusy('正在整理网页正文…');
+          imported = await api<Workspace>(`workspaces/${id}/documents`, {
+            method: 'POST',
+            body: form,
+          });
+        }
         // 导入成功后以服务器完整结果更新通知、要求和索引状态。
-        update(await api<Workspace>(`workspaces/${id}/documents`, { method: 'POST', body: form }));
+        update(imported);
         // 选中刚刚完成导入的事项。
         setActiveId(id);
       } catch (reason) {
@@ -1150,7 +1179,9 @@ function WorkspaceHome({
                               <p>
                                 {doc.pages.length} 页 ·{' '}
                                 {doc.mode === 'web'
-                                  ? '网页正文快照'
+                                  ? doc.retrieval === 'browser'
+                                    ? '浏览器网页快照'
+                                    : '网页正文快照'
                                   : doc.mode === 'ocr'
                                     ? '文字识别'
                                     : doc.mode === 'vision'
@@ -1370,9 +1401,7 @@ function WorkspaceHome({
                     />
                   </label>
                   <p>读取网页正文，提取日期、材料和资格要求。</p>
-                  <small>
-                    支持博学谷公开赛道页面；其他网页若无法读取，请粘贴正文。PDF、图片请下载后上传。
-                  </small>
+                  <small>支持公开通知网页；PDF、图片请下载后上传。</small>
                 </div>
               ) : (
                 <label>
@@ -1458,7 +1487,7 @@ function WorkspaceHome({
                 <span>{sourceDoc.url}</span>
                 {sourceDoc.fetchedAt && (
                   <small>
-                    正文快照 ·{' '}
+                    {sourceDoc.retrieval === 'browser' ? '浏览器网页快照' : '正文快照'} ·{' '}
                     {new Date(sourceDoc.fetchedAt).toLocaleString('zh-CN', {
                       timeZone: 'Asia/Shanghai',
                     })}{' '}

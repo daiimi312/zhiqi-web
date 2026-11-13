@@ -34,7 +34,7 @@ import {
 } from '@/lib/eligibility';
 import { analyze, answer } from '@/lib/ai';
 import { parseFile } from '@/lib/parse';
-import { readWebPage } from '@/lib/web';
+import { readWebPage, readBrowserWebPage, WebReadError } from '@/lib/web';
 import { calendar, draftTasks, splitChunks, normalizeDate } from '@/lib/core';
 import { newWorkspace } from '@/lib/workspace';
 import { reconcileFields } from '@/lib/reconcile';
@@ -199,6 +199,12 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
         const pasted = form.get('text');
         // 读取公开网页链接，抓取安全检查由网页模块执行。
         const url = form.get('url');
+        const browserSnapshot = form.get('browserSnapshot');
+        if (
+          browserSnapshot !== null &&
+          (typeof browserSnapshot !== 'string' || typeof url !== 'string' || !url.trim())
+        )
+          throw new Error('网页快照需要有效的来源链接');
         // 在开始解析前检查当前事项文档数量上限。
         if (workspace.documents.length >= 5) throw new Error('每个事项最多关联 5 份通知');
         // 统一保存通知原始字节，后续用于去重和加密。
@@ -212,7 +218,10 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
         // 优先处理已填写的网页链接，其内容会作为纯文本快照存储。
         if (typeof url === 'string' && url.trim()) {
           // 只抓取通过公网地址检查的网页，不访问内网。
-          web = await readWebPage(url);
+          web =
+            typeof browserSnapshot === 'string'
+              ? readBrowserWebPage(url, browserSnapshot)
+              : await readWebPage(url);
           // 将已清理的网页正文转换成 UTF-8 字节。
           buffer = Buffer.from(web.text);
           // 网页有标题则用标题，否则显示域名。
@@ -271,7 +280,9 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
             path: path.basename(filePath),
             ...parsed,
             createdAt: new Date().toISOString(),
-            ...(web ? { mode: 'web', url: web.url, fetchedAt: web.fetchedAt } : {}),
+            ...(web
+              ? { mode: 'web', url: web.url, fetchedAt: web.fetchedAt, retrieval: web.retrieval }
+              : {}),
           };
           // 整理要求并生成检索片段，外部服务异常时保留基础提取和警告。
           const analysis = await analyze(document);
@@ -591,6 +602,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       return json({ error: '接口不存在' }, 404);
     });
   } catch (error) {
+    // 网络故障保留固定代号，客户端可尝试公开网页的浏览器备用读取，不把参数或鉴权错误当作故障重试。
+    if (error instanceof WebReadError) return json({ error: error.message, code: error.code }, 503);
     // 账号模块的业务错误保留其明确状态码。
     if (error instanceof AuthError) return json({ error: error.message }, error.status);
     // 字段校验失败只提示输入格式，不泄露内部校验对象。

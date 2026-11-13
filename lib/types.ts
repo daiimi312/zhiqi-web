@@ -51,6 +51,8 @@ export type NoticeDocument = {
   url?: string;
   // 网页快照的实际抓取时间，原网页之后可能已经变更。
   fetchedAt?: string;
+  // 浏览器备用读取的快照必须明确标记，不声称由服务器独立抓取核验。
+  retrieval?: 'server' | 'browser';
 };
 /** 任务的 date 可为空、全天日期或带时区时刻。suggested 区分准备建议与通知时间，confirmed 控制导出资格。 */
 export type Task = {
