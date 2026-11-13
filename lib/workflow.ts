@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { chatRequest, completion, streamedJson } from './llm.ts';
 import { checkEligibility, emptyProfile } from './eligibility.ts';
 import { draftTasks, rankChunks } from './core.ts';
-import { conflictingDates, dateConflictKey } from './notice-rules.ts';
+import { conflictingDates, dateConflictKey, dateDisplayLabel } from './notice-rules.ts';
 import type {
   Chunk,
   Field,
@@ -227,7 +227,7 @@ export async function workflowAnswer(
           return number
             ? [
                 {
-                  label: field.label,
+                  label: dateDisplayLabel(field, documents),
                   value: field.value,
                   date: field.date || null,
                   userConfirmed: field.confirmed,
@@ -237,13 +237,16 @@ export async function workflowAnswer(
             : [];
         });
       // 按日期标签分组，报名、提交和评审独立比较。
-      const conflicting = conflictingDates(options.fields);
+      const conflicting = conflictingDates(options.fields, documents);
       // 页面与问答使用同一个赛段、事件和日期精度判断，不能互相给出矛盾提示。
-      const keys = [...new Set(conflicting.map(dateConflictKey))];
+      const keys = [...new Set(conflicting.map((field) => dateConflictKey(field, documents)))];
       const conflicts = keys.map((key) => ({
-        label: conflicting.find((field) => dateConflictKey(field) === key)!.label,
+        label: dateDisplayLabel(
+          conflicting.find((field) => dateConflictKey(field, documents) === key)!,
+          documents,
+        ),
         values: conflicting
-          .filter((field) => dateConflictKey(field) === key)
+          .filter((field) => dateConflictKey(field, documents) === key)
           .map((field) => ({
             label: field.label,
             value: field.value,

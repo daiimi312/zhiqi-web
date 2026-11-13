@@ -90,6 +90,8 @@ async function analyzeWithAI(
   let rejectedReferences = 0;
   // 各批分别记账，失败批次使用对应原文回退，不丢弃其他批次已经核验的结果。
   let failedBatches = 0;
+  // 保留固定故障分类，用于说明基础提取的真实原因，不把连接失败写成内容校验问题。
+  const failedServices: NonNullable<ReturnType<typeof serviceFailure>>[] = [];
   // 每轮最多并发处理两个批次。
   for (let offset = 0; offset < batches.length; offset += 2) {
     // 等待本轮批次全部完成后再进入下一轮。
@@ -194,6 +196,8 @@ async function analyzeWithAI(
         return;
       }
       failedBatches++;
+      const serviceError = serviceFailure(result.reason);
+      if (serviceError) failedServices.push(serviceError);
       // 只记录错误类别，不输出通知原文、模型响应或配置凭据。
       console.error(
         'Notice batch failed',
@@ -291,11 +295,24 @@ async function analyzeWithAI(
         },
       }));
     });
+  const serviceReason = failedServices.some((error) => error.kind === 'configuration')
+    ? '整理服务配置异常，请联系管理员检查'
+    : failedServices.some((error) => error.kind === 'timeout')
+      ? '整理服务连接超时'
+      : failedServices.some((error) => error.kind === 'connection')
+        ? '暂时无法连接整理服务'
+        : failedServices.length
+          ? '整理服务暂时不可用'
+          : '';
   const warnings = [
     ...(rejectedReferences
       ? [`${rejectedReferences} 条整理结果无法定位到原文，已略去；其余要求已保留。`]
       : []),
-    ...(failedBatches ? [`${failedBatches} 个片段暂未完成整理，已保留对应原文与基础要求。`] : []),
+    ...(failedBatches
+      ? [
+          `${serviceReason ? serviceReason + '。' : ''}${failedBatches} 个片段已保留原文并改用基础提取，仍需核对完整要求。`,
+        ]
+      : []),
   ];
   return {
     fields,

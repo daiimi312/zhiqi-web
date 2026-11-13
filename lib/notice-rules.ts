@@ -1,4 +1,4 @@
-import type { Field } from './types.ts';
+import type { Field, NoticeDocument } from './types.ts';
 
 /** 识别可实际核对的参赛条件，排除目录、表头、教学目标和评审人员介绍。 */
 export function isEligibilityText(input: string) {
@@ -91,8 +91,59 @@ export function splitRequirement(text: string, maximum = 600): string[] {
   return parts;
 }
 
+type DateDocument = Pick<NoticeDocument, 'id' | 'pages'>;
+
+// 只把独立的赛段标题作为上下文，不因“晋级国赛”等正文提及而切换范围。
+function stageHeading(line: string): string | undefined {
+  const text = line
+    .replace(/\s/g, '')
+    .replace(/^[#*一二三四五六七八九十\d、.．()（）]+/, '')
+    .replace(/[#*]+$/, '');
+  const heading = text.match(
+    /^(院校赛|校内赛|校赛|初赛|省赛|全国总决赛|总决赛|国赛|决赛|复赛)(?:[（(][^）)]{1,12}[）)])?(?:安排|赛程|阶段|通知|时间安排|作品提交要求)?[：:]?$/,
+  );
+  if (heading) return /全国总决赛|总决赛/.test(heading[1]) ? '国赛' : heading[1];
+  // 全局章节不沿用上一赛段，避免把联系方式、附则等内容归给国赛。
+  if (/^(?:比赛环境|奖项设置|联系方式|附则|其他事项|违规处理)[：:]?$/.test(text)) return '';
+}
+
+/** 从引用所在位置向前读取赛段标题，支持跨页；重复引用落在不同赛段时保留未知。 */
+function contextStage(field: Pick<Field, 'source'>, documents: DateDocument[]) {
+  const document = documents.find((item) => item.id === field.source.documentId);
+  const page = document?.pages[field.source.page - 1];
+  const quote = field.source.quote.replace(/\s/g, '');
+  if (!document || !page || !quote) return undefined;
+  const compact = page.replace(/\s/g, '');
+  const positions: number[] = [];
+  for (
+    let index = compact.indexOf(quote);
+    index >= 0;
+    index = compact.indexOf(quote, index + quote.length)
+  )
+    positions.push(index);
+  if (!positions.length) return undefined;
+  let inherited = '';
+  for (const previous of document.pages.slice(0, field.source.page - 1))
+    for (const line of previous.split('\n')) inherited = stageHeading(line) ?? inherited;
+  const stages = new Set<string>();
+  for (const position of positions) {
+    let stage = inherited,
+      offset = 0;
+    for (const line of page.split('\n')) {
+      if (offset > position) break;
+      stage = stageHeading(line) ?? stage;
+      offset += line.replace(/\s/g, '').length;
+    }
+    stages.add(stage);
+  }
+  return stages.size === 1 ? [...stages][0] : null;
+}
+
 /** 同赛段、同用途的明确日期才相互比较，泛化的“时间节点”不构成冲突证据。 */
-export function dateConflictKey(field: Pick<Field, 'label' | 'source'>) {
+export function dateConflictKey(
+  field: Pick<Field, 'label' | 'source'>,
+  documents: DateDocument[] = [],
+) {
   const label = field.label.replace(/\s/g, '');
   if (/^(?:时间节点|活动时间|竞赛时间|比赛时间|日期|时间)$/.test(label)) return undefined;
   // 优先使用标签中的赛段；原文只出现一个明确赛段时才补充，多个赛段不能任选其一。
@@ -103,24 +154,46 @@ export function dateConflictKey(field: Pick<Field, 'label' | 'source'>) {
   const quoted = stages(field.source.quote);
   // 一条引文同时提及多个赛段且标签未指明范围时，无法证明它与其他节点相冲突。
   if (!explicit.length && quoted.length > 1) return undefined;
-  const stage = explicit.length ? explicit.join('/') : quoted.length === 1 ? quoted[0] : '';
-  const event = label.replace(/院校赛|校内赛|校赛|初赛|省赛|国赛|决赛|复赛|[·：:—\-]/g, '');
+  const contextual =
+    !explicit.length && !quoted.length ? contextStage(field, documents) : undefined;
+  if (contextual === null) return undefined;
+  const stage = explicit.length
+    ? explicit.join('/')
+    : quoted.length === 1
+      ? quoted[0]
+      : contextual || '';
+  let event = label.replace(/院校赛|校内赛|校赛|初赛|省赛|国赛|决赛|复赛|[·：:—\-]/g, '');
+  // 指导稿与最终材料提交是两个事件，不能只因基础提取用了同一标签就合并比较。
+  if (/提交/.test(event) && /作品指导/.test(field.source.quote)) event = '作品指导提交截止';
   if (/^(?:时间节点|活动时间|竞赛时间|比赛时间|日期|时间)$/.test(event)) return undefined;
   return `${stage}:${event}`;
 }
 
-export function conflictingDates(fields: Field[]) {
-  return fields.filter((field) => {
-    if (field.type !== 'date' || !field.date) return false;
-    const key = dateConflictKey(field);
+// 显示时补充可由原文定位的赛段，不改写用户已保存的字段、确认状态或引用。
+export function dateDisplayLabel(
+  field: Pick<Field, 'label' | 'source'>,
+  documents: DateDocument[] = [],
+) {
+  const key = dateConflictKey(field, documents);
+  if (!key) return field.label;
+  const [stage, event] = key.split(':');
+  return stage ? `${stage} · ${event}` : event;
+}
+
+export function conflictingDates(fields: Field[], documents: DateDocument[] = []) {
+  const dates = fields.filter((field) => field.type === 'date' && field.date);
+  // 每条引用只定位一次，不在日期两两比较时反复扫描整份原文。
+  const keys = new Map(dates.map((field) => [field, dateConflictKey(field, documents)]));
+  return dates.filter((field) => {
+    const key = keys.get(field);
     return (
       key !== undefined &&
-      fields.some(
+      dates.some(
         (other) =>
           other.id !== field.id &&
           other.type === 'date' &&
           other.date &&
-          dateConflictKey(other) === key &&
+          keys.get(other) === key &&
           // 同一天的全天日期和明确时刻只是精度不同，不应误报为冲突。
           (other.date.length === 10 || field.date!.length === 10
             ? other.date.slice(0, 10) !== field.date!.slice(0, 10)

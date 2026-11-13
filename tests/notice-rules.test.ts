@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { conflictingDates, isEligibilityText } from '../lib/notice-rules.ts';
+import { conflictingDates, isEligibilityText, dateDisplayLabel } from '../lib/notice-rules.ts';
 import { extractRules } from '../lib/core.ts';
 import { emptyProfile, evaluateEligibility } from '../lib/eligibility.ts';
 import type { Field, NoticeDocument } from '../lib/types.ts';
@@ -213,6 +213,41 @@ test('时间冲突区分赛段、开始与截止、泛化事件和日期精度�
     genuine.map((field) => field.id),
     ['a', 'b'],
   );
+});
+
+test('省赛和国赛日期按原文标题区分，已保存的无赛段标签也不会误报冲突', () => {
+  const doc = document([
+    '省赛安排\n\n作品提交截止：2026年11月18日。\n\n作品指导提交截止：2026年11月10日。\n\n晋级国赛后另行提交。',
+    '国赛安排\n\n作品提交截止：2026年12月27日。',
+  ]);
+  const fields = extractRules(doc);
+  assert.equal(conflictingDates(fields, [doc]).length, 0);
+  const labels = fields
+    .filter((field) => field.type === 'date')
+    .map((field) => dateDisplayLabel(field, [doc]));
+  assert.ok(labels.includes('省赛 · 材料提交截止'));
+  assert.ok(labels.includes('省赛 · 作品指导提交截止'));
+  assert.ok(labels.includes('国赛 · 材料提交截止'));
+  // 同一赛段确实延期时，另一份通知仍应触发冲突，不能因为不同文件就忽略。
+  const supplement = {
+    ...document(['省赛安排\n\n作品提交截止：2026年11月19日。']),
+    id: 'supplement',
+  };
+  const all = [...fields, ...extractRules(supplement)];
+  const conflicting = conflictingDates(all, [doc, supplement]);
+  assert.equal(conflicting.length, 2);
+  assert.ok(conflicting.every((field) => /省赛/.test(dateDisplayLabel(field, [doc, supplement]))));
+});
+
+test('赛段标题跨页保留，重复引文跨赛段时不会任选一个范围', () => {
+  const doc = document(['省赛安排', '作品提交截止：2026年11月18日。']);
+  const [field] = extractRules(doc);
+  assert.equal(dateDisplayLabel(field, [doc]), '省赛 · 材料提交截止');
+  const repeated = document([
+    '省赛安排\n\n作品提交截止：2026年11月18日。\n\n国赛安排\n\n作品提交截止：2026年11月18日。',
+  ]);
+  const other = date('later', '材料提交截止', '2026-12-01', '作品提交截止：2026年12月1日。');
+  assert.equal(conflictingDates([...extractRules(repeated), other], [repeated]).length, 0);
 });
 
 test('五年制高职年级只用于对应学制；未知学制提示补充，不擅自推断', () => {

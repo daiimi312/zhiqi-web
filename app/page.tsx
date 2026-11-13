@@ -35,7 +35,7 @@ import {
   Settings,
 } from 'lucide-react';
 import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
-import { conflictingDates } from '@/lib/notice-rules';
+import { conflictingDates, dateDisplayLabel } from '@/lib/notice-rules';
 import { browserRetryCodes, publicTrack, readBrowserSnapshot } from '@/lib/browser-web';
 import {
   PASSWORD_MIN_LENGTH,
@@ -304,7 +304,7 @@ function WorkspaceHome({
       )
     : 0;
   // 同标签却有不同明确日期时提示冲突，不能自动选择其中一个。
-  const conflicts = conflictingDates(pendingDates);
+  const conflicts = conflictingDates(pendingDates, docs);
 
   // 服务器返回一个事项时只替换该 ID，其他事项仍保留。
   function update(workspace: Workspace) {
@@ -532,7 +532,7 @@ function WorkspaceHome({
             <div className="field-bullet">{String(index + 1).padStart(2, '0')}</div>
             <div className="field-body">
               <div className="field-title">
-                {field.label}
+                {field.type === 'date' ? dateDisplayLabel(field, docs) : field.label}
                 {field.confirmed && (
                   <span className="verified">
                     <Check size={11} />
@@ -1250,7 +1250,7 @@ function WorkspaceHome({
                         <span className={`timeline-dot ${index === 0 ? 'first' : ''}`} />
                         <div>
                           <time>{prettyDate(field.date || '')}</time>
-                          <strong>{field.label}</strong>
+                          <strong>{dateDisplayLabel(field, docs)}</strong>
                           <span>
                             查看来源
                             <ArrowUpRight size={11} />
