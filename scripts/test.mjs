@@ -1,4 +1,4 @@
-// 普通测试并行运行；首次部署的 MySQL 验收必须等待其他测试释放专用数据库。
+// 未配置数据库时并行；共用专用 MySQL 的账号、迁移与初始化验收必须串行。
 import { readdir } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 
@@ -7,7 +7,12 @@ const files = (await readdir('tests'))
   .filter((file) => file.endsWith('.test.ts'))
   .sort()
   .map((file) => `tests/${file}`);
-const common = ['--experimental-strip-types', '--test'];
+// 迁移测试会临时创建账号；并发时会让另一套件误以为空站已经初始化。
+const common = [
+  '--experimental-strip-types',
+  '--test',
+  ...(process.env.TEST_MYSQL_URL ? ['--test-concurrency=1'] : []),
+];
 // 常规套件中的首次部署测试强制使用自己的临时 SQLite 数据库。
 let result = spawnSync(process.execPath, [...common, ...files], {
   stdio: 'inherit',
