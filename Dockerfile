@@ -19,12 +19,15 @@ RUN npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
 # 运行镜像包含 PDF、简体中文和英文 OCR，不需要在部署主机安装解析工具。
 FROM node:24-bookworm-slim AS runtime
+# 构建时可选择 Debian 镜像站；APT 继续使用镜像内的 Debian 官方签名密钥验证软件包。
+ARG DEBIAN_MIRROR=deb.debian.org
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     HOSTNAME=0.0.0.0 \
     PORT=3000 \
     DATA_DIR=/app/.data
-RUN apt-get update \
+RUN sed -i "s|http://deb.debian.org|https://${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 update \
     && apt-get install -y --no-install-recommends ca-certificates poppler-utils tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
