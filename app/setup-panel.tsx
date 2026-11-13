@@ -3,6 +3,8 @@
 // 初始化表单只保存当前输入，不将部署密钥或密码写入浏览器存储。
 import { useState } from 'react';
 import { BookOpen, LoaderCircle } from 'lucide-react';
+import ModelFields from './model-fields';
+import { emptyModelForm } from '@/lib/model-options';
 import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_MAX_LENGTH,
@@ -22,6 +24,8 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
   const [busy, setBusy] = useState(false);
   // 错误只显示服务端公开提示，不展示内部异常或密钥。
   const [error, setError] = useState('');
+  // 新部署必须明确提供自己的模型授权，不读取旧站配置或环境文件回填。
+  const [model, setModel] = useState(emptyModelForm);
   async function submit(event: React.FormEvent) {
     // 由同源接口完成创建，页面不能自己写入账号或管理员身份。
     event.preventDefault();
@@ -35,7 +39,7 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
       const response = await fetch('/api/auth/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, username, password, confirmPassword }),
+        body: JSON.stringify({ token, username, password, confirmPassword, model }),
       });
       const result = await response.json();
       // 其他部署人员已经完成初始化时，重新读取站点状态进入正常登录。
@@ -48,6 +52,7 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
       setToken('');
       setPassword('');
       setConfirmPassword('');
+      setModel(emptyModelForm());
       await onCompleted();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '初始化失败，请重试');
@@ -62,7 +67,10 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
           <BookOpen size={24} />
         </span>
         <h1>初始化知期</h1>
-        <p>创建部署管理员账号，暂不需要邮箱。</p>
+        <p>创建管理员并配置模型服务，暂不需要邮箱。</p>
+        <a href="/deploy.html" target="_blank" rel="noreferrer">
+          查看完整部署说明 ↗
+        </a>
         <label>
           部署密钥
           <input
@@ -116,6 +124,7 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
             disabled={busy}
           />
         </label>
+        <ModelFields value={model} onChange={setModel} disabled={busy} />
         {error && (
           <p role="alert" className="error-text">
             {error}
@@ -125,10 +134,10 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
           {busy ? (
             <>
               <LoaderCircle size={16} className="spin" />
-              正在创建
+              正在验证服务并创建账号
             </>
           ) : (
-            '创建账号'
+            '验证服务并完成初始化'
           )}
         </button>
       </form>

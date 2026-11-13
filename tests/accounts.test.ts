@@ -64,6 +64,35 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
     close: () => {},
   })) as unknown as typeof nodemailer.createTransport);
   t.mock.method(console, 'info', () => {});
+  // 账号测试不访问真实模型厂商；初始化仍需通过完整的三步能力校验。
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (_url: string | URL | Request, options?: RequestInit) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.stream)
+        return new Response(
+          'data: {"choices":[{"delta":{"content":"{\\"ok\\":true}"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        );
+      if (body.tools)
+        return Response.json({
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    id: 'account-probe',
+                    type: 'function',
+                    function: { name: 'deployment_probe', arguments: '{"ok":true}' },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] });
+    },
+  );
   const auth = (action: string, body: unknown, cookie = '') =>
     handleAuth(
       new Request(`http://localhost/api/auth/${action}`, {
@@ -94,6 +123,13 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       username: `owner_${suffix}`,
       password: 'x',
       confirmPassword: 'x',
+      model: {
+        provider: 'deepseek',
+        baseUrl: 'https://api.deepseek.com',
+        model: 'synthetic-model',
+        apiKey: 'account-test-only-key',
+        visionModel: '',
+      },
     });
     assert.equal(initialized.status, 200);
     setupId = (await currentUser(
@@ -450,9 +486,10 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
     }
     // 本套测试创建的部署绑定随测试账号一起清理，不影响下一次独立验收。
     if (setupId)
-      await query('DELETE FROM site_settings WHERE id IN (?,?)', [
+      await query('DELETE FROM site_settings WHERE id IN (?,?,?)', [
         'installation',
         'installation-lock',
+        'model',
       ]);
     if (workspaceId) {
       await query('DELETE FROM user_chunks WHERE workspace_id=?', [workspaceId]);

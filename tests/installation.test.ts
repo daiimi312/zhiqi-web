@@ -29,6 +29,9 @@ const { handleAuth, currentUser, AuthError } = await import('../lib/auth.ts');
 const { handleMailSettings } = await import('../lib/mail-admin.ts');
 const { mailConfiguration, sendVerificationEmail } = await import('../lib/mail.ts');
 const { unseal, digest } = await import('../lib/crypto.ts');
+const { handleModelSettings } = await import('../lib/model-admin.ts');
+const { savedModel } = await import('../lib/model-config-store.ts');
+const { withModel, currentModel } = await import('../lib/model-runtime.ts');
 
 test('fresh deployment, password-only owner and administrator-controlled sender configuration', async (t) => {
   const owned: string[] = [];
@@ -39,19 +42,83 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
     ordinaryCookie = '',
     failConnection = false;
   let initializedHere = false;
+  // 使用模拟的公开服务地址和专门的假 Key，测试不能读取部署者真实凭据。
+  const model = {
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'synthetic-model',
+    apiKey: 'installation-synthetic-key',
+    visionModel: '',
+  };
+  let modelFailure = '',
+    modelRequests = 0;
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (_url: string | URL | Request, options?: RequestInit) => {
+      modelRequests++;
+      const body = JSON.parse(String(options?.body));
+      if (modelFailure === 'authorization') return Response.json({}, { status: 401 });
+      if (body.stream)
+        return new Response(
+          'data: ' +
+            JSON.stringify({
+              choices: [
+                {
+                  delta: { content: modelFailure === 'stream' ? '{"ok":false}' : '{"ok":true}' },
+                  finish_reason: 'stop',
+                },
+              ],
+            }) +
+            '\n\ndata: [DONE]\n\n',
+        );
+      if (body.tools)
+        return Response.json({
+          choices: [
+            {
+              message:
+                modelFailure === 'tools'
+                  ? { content: 'not a tool' }
+                  : {
+                      tool_calls: [
+                        {
+                          id: 'deployment-call',
+                          type: 'function',
+                          function: { name: 'deployment_probe', arguments: '{"ok":true}' },
+                        },
+                      ],
+                    },
+            },
+          ],
+        });
+      return Response.json({
+        choices: [{ message: { content: modelFailure === 'json' ? 'not JSON' : '{"ok":true}' } }],
+      });
+    },
+  );
   const cookie = (response: Response) => response.headers.get('set-cookie')!.split(';')[0];
   const auth = (action: string, body: unknown, session = '') =>
     handleAuth(
       new Request(`http://localhost/api/auth/${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-real-ip': randomUUID(), Cookie: session },
-        body: JSON.stringify(body),
+        body: JSON.stringify(
+          action === 'setup' ? { model, ...(body as Record<string, unknown>) } : body,
+        ),
       }),
       action,
     );
   const settings = (method: string, body?: unknown, session = ownerCookie) =>
     handleMailSettings(
       new Request('http://localhost/api/settings/mail', {
+        method,
+        headers: { 'Content-Type': 'application/json', Cookie: session },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }),
+    );
+  const models = (method: string, body?: unknown, session = ownerCookie) =>
+    handleModelSettings(
+      new Request('http://localhost/api/settings/model', {
         method,
         headers: { 'Content-Type': 'application/json', Cookie: session },
         ...(body ? { body: JSON.stringify(body) } : {}),
@@ -125,6 +192,40 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
           (error) => error instanceof AuthError && error.status === 409,
         );
         assert.equal(outbox.length, 0);
+        assert.equal(modelRequests, 0, 'An invalid deployment token must not send a model request');
+      },
+    );
+    await t.test(
+      'missing API credentials and failed capability checks leave the site uninitialized',
+      async () => {
+        await assert.rejects(
+          auth('setup', {
+            token,
+            username: 'missing_model',
+            password,
+            confirmPassword: password,
+            model: undefined,
+          }),
+        );
+        await assert.rejects(
+          auth('setup', {
+            token,
+            username: 'empty_key',
+            password,
+            confirmPassword: password,
+            model: { ...model, apiKey: '' },
+          }),
+        );
+        for (const failure of ['authorization', 'json', 'tools', 'stream']) {
+          modelFailure = failure;
+          await assert.rejects(
+            auth('setup', { token, username: 'failed_owner', password, confirmPassword: password }),
+          );
+          assert.equal(Number((await query('SELECT COUNT(*) AS total FROM users'))[0].total), 0);
+          assert.equal(await readSiteSetting('installation'), undefined);
+          assert.equal(await readSiteSetting('model'), undefined);
+        }
+        modelFailure = '';
       },
     );
     await t.test(
@@ -144,6 +245,9 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         owned.push(owner!.id);
         initializedHere = true;
         assert.equal(owner?.contactVerified, false);
+        const [configuration] = await query('SELECT body FROM site_settings WHERE id=?', ['model']);
+        assert.ok(!String(configuration.body).includes(model.apiKey));
+        assert.equal((await savedModel()).apiKey, model.apiKey);
         assert.equal(await isSiteAdministrator(owner!.id), true);
         const [record] = await query('SELECT contact,password FROM users WHERE id=?', [owner!.id]);
         assert.equal(unseal(String(record.contact)).toString(), '');
@@ -321,11 +425,65 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         );
       },
     );
+    await t.test(
+      'model configuration is admin-only, redacted and preserves the previous service after failure',
+      async () => {
+        await assert.rejects(
+          models('GET', undefined, ''),
+          (error) => error instanceof AuthError && error.status === 401,
+        );
+        await assert.rejects(
+          models('GET', undefined, ordinaryCookie),
+          (error) => error instanceof AuthError && error.status === 403,
+        );
+        await assert.rejects(
+          models('PUT', { currentPassword: password, model }, ordinaryCookie),
+          (error) => error instanceof AuthError && error.status === 403,
+        );
+        const view = await (await models('GET')).json();
+        assert.equal(view.hasApiKey, true);
+        assert.ok(!JSON.stringify(view).includes(model.apiKey));
+        await assert.rejects(models('PUT', { currentPassword: 'wrong', model }), /当前密码/);
+        await assert.rejects(
+          models('PUT', {
+            currentPassword: password,
+            model: {
+              ...model,
+              provider: 'aliyun',
+              baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+              apiKey: '',
+            },
+          }),
+        );
+        modelFailure = 'authorization';
+        await assert.rejects(
+          models('PUT', {
+            currentPassword: password,
+            model: { ...model, apiKey: 'rejected-synthetic-key' },
+          }),
+        );
+        assert.equal((await savedModel()).apiKey, model.apiKey);
+        modelFailure = '';
+        const changed = await (
+          await models('PUT', {
+            currentPassword: password,
+            model: { ...model, model: 'new-synthetic-model', apiKey: '' },
+          })
+        ).json();
+        assert.equal(changed.saved, true);
+        assert.ok(!JSON.stringify(changed).includes(model.apiKey));
+        await withModel(await savedModel(), async () => {
+          assert.equal(currentModel().model, 'new-synthetic-model');
+          assert.equal(currentModel().apiKey, model.apiKey);
+        });
+      },
+    );
     await t.test('saved sender and administrator survive a connection restart', async () => {
       await closeStore();
       assert.equal((await mailEnvironment()).SMTP_PROVIDER, '163');
       assert.equal(await isSiteAdministrator(owned[0]), true);
       assert.equal(await installationRequired(), false);
+      assert.equal((await savedModel()).model, 'new-synthetic-model');
     });
     await t.test(
       'removing accounts does not reopen initialization without an explicit site reset',
@@ -349,7 +507,7 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
       await query('DELETE FROM rate_limits WHERE id=?', [digest(`site-mail:${id}`)]);
     }
     if (initializedHere)
-      for (const id of ['installation', 'installation-lock', 'mail'])
+      for (const id of ['installation', 'installation-lock', 'mail', 'model'])
         await query('DELETE FROM site_settings WHERE id=?', [id]);
     await closeStore();
     await rm(directory, { recursive: true, force: true });

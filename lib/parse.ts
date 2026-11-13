@@ -2,6 +2,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { completion, aiConfigured } from './ai.ts';
+import { currentModel } from './model-runtime.ts';
 import { ocr, parsePdf } from './pdf.ts';
 
 async function parseTemporary(
@@ -15,7 +16,7 @@ async function parseTemporary(
   // 图片优先尝试已配置的图片识别服务，失败后转本地 OCR。
   if (mime.startsWith('image/')) {
     // 只有接口密钥和图片模型都已配置时才发起远程图片识别。
-    if (aiConfigured() && process.env.AI_VISION_MODEL) {
+    if (aiConfigured() && currentModel().visionModel) {
       try {
         // 把通知图片与保留日期、表格的识别要求一起提交，只接收识别正文。
         const text = await completion(
@@ -35,7 +36,7 @@ async function parseTemporary(
             },
           ],
           false,
-          process.env.AI_VISION_MODEL,
+          currentModel().visionModel,
         );
         // 单张图片按一页返回，并保留识别来源标记。
         return { pages: [text], mode: 'vision' };

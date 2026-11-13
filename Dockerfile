@@ -10,6 +10,7 @@ FROM dependencies AS builder
 COPY next.config.ts tsconfig.json ./
 COPY app ./app
 COPY lib ./lib
+COPY public ./public
 RUN DOCKER_BUILD=1 npm run build
 
 # 页面构建会内联部分依赖；终端维护命令仍需完整的生产依赖，不能只依赖页面追踪结果。
@@ -30,9 +31,10 @@ WORKDIR /app
 COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
+COPY --from=builder --chown=node:node /app/public ./public
 # 维护命令复用业务模块和镜像内依赖，与页面使用同一套加密及权限逻辑。
 COPY --chown=node:node lib ./lib
-COPY --chown=node:node scripts/setup.mjs scripts/check-mail.mjs ./scripts/
+COPY --chown=node:node scripts/setup.mjs scripts/check-mail.mjs scripts/check-model.mjs ./scripts/
 COPY --chown=node:node deploy/container.mjs ./deploy/container.mjs
 RUN mkdir -p /app/.data /app/.next/cache \
     && chown -R node:node /app/.data /app/.next/cache

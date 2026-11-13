@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { completion } from './llm.ts';
+import { modelConfigured } from './model-runtime.ts';
 import { profileLabels, profileOptions } from './profile-fields.ts';
 import { isEligibilityText } from './notice-rules.ts';
 import type {
@@ -870,7 +871,7 @@ export async function checkEligibility(
       'rules',
     );
   // 未配置服务时直接使用原文待核对结果。
-  if (!process.env.AI_API_KEY) return fallback();
+  if (!modelConfigured()) return fallback();
   try {
     // 仅提交原文要求提取结构化条件，个人条件不参与这次外部提取请求。
     const content = await completion(

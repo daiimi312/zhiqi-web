@@ -343,7 +343,15 @@ export async function workflowAnswer(
     // 整轮调用不能超过总预算，越界时全部停止。
     if (calls + selected.length > 5) throw new Error('模型工具调用超过预算，请缩小问题后重试');
     // 保存原工具调用，保证后续结果按协议关联调用 ID。
-    messages.push({ role: 'assistant', content: null, tool_calls: selected });
+    messages.push({
+      role: 'assistant',
+      content: null,
+      tool_calls: selected,
+      // 仅用于需要原样回传工具推理字段的兼容厂商，不展示、不记录或保存这段内容。
+      ...(typeof message?.reasoning_content === 'string'
+        ? { reasoning_content: message.reasoning_content }
+        : {}),
+    });
     for (const call of selected) {
       // 取消后停止后续工具、重试和结果保存。
       options.signal?.throwIfAborted();

@@ -47,6 +47,7 @@ import AuthPanel from './auth-panel';
 // 首次部署与发件配置按需加载，普通工作台不必下载维护表单。
 const SetupPanel = dynamic(() => import('./setup-panel'));
 const MailSettingsDialog = dynamic(() => import('./mail-settings-dialog'));
+const ModelSettingsDialog = dynamic(() => import('./model-settings-dialog'));
 import ProfileDialog from './profile-dialog';
 import EligibilityPanel from './eligibility-panel';
 // 问答组件按需加载，首次打开工作台时不必下载全部问答交互代码。
@@ -250,6 +251,8 @@ function WorkspaceHome({
   const [notice, setNotice] = useState('');
   // 只有服务器确认的部署管理员才显示邮箱配置入口。
   const [mailSettings, setMailSettings] = useState(false);
+  // 只有部署管理员可打开服务配置，普通账号不显示厂商或 Key 设置。
+  const [modelSettings, setModelSettings] = useState(false);
   // 控制通知导入弹窗。
   const [upload, setUpload] = useState(false);
   // 文件、粘贴正文和公开链接三种导入模式互斥。
@@ -696,6 +699,16 @@ function WorkspaceHome({
             {status.user?.isAdmin && (
               <button
                 className="icon-button"
+                aria-label="模型服务设置"
+                title="模型服务设置"
+                onClick={() => setModelSettings(true)}
+              >
+                <Settings size={15} />
+              </button>
+            )}
+            {status.user?.isAdmin && (
+              <button
+                className="icon-button"
                 aria-label="发件邮箱设置"
                 title="发件邮箱设置"
                 onClick={() => setMailSettings(true)}
@@ -728,6 +741,9 @@ function WorkspaceHome({
 
       {mailSettings && status.user?.isAdmin && (
         <MailSettingsDialog onClose={() => setMailSettings(false)} onSaved={onSessionChanged} />
+      )}
+      {modelSettings && status.user?.isAdmin && (
+        <ModelSettingsDialog onClose={() => setModelSettings(false)} />
       )}
       <div className="main-shell">
         <header className="topbar">

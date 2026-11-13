@@ -8,7 +8,8 @@ import { videoOnlyQuestion } from './retrieval.ts';
 import type { Chunk, Field, NoticeDocument, Source, WorkflowStep } from './types';
 
 // 仅服务器配置接口密钥后才启用远程整理。
-export const aiConfigured = () => Boolean(process.env.AI_API_KEY);
+export { modelConfigured as aiConfigured } from './model-runtime.ts';
+import { modelConfigured as aiConfigured } from './model-runtime.ts';
 import { completion, serviceFailure } from './llm.ts';
 export { completion };
 

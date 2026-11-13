@@ -6,6 +6,8 @@ import path from 'node:path';
 import { query, transaction, dataDir } from './store.ts';
 import { contactHash, seal } from './crypto.ts';
 import { readSiteSetting, writeSiteSetting } from './site-settings.ts';
+import { modelSchema } from './model-settings.ts';
+import type { ModelForm } from './model-options.ts';
 
 type Installation = { ownerId: string; completedAt: number };
 
@@ -82,7 +84,13 @@ async function lockInstallation() {
 }
 
 /** 调用方先核对部署密钥与密码规则，再把已计算的密码哈希交给这里。 */
-export async function createInstallationAccount(username: string, passwordHash: string) {
+export async function createInstallationAccount(
+  username: string,
+  passwordHash: string,
+  model: ModelForm,
+) {
+  // 即使被维护代码直接调用，也不能写入缺少 Key 的首次部署记录。
+  const configuration = modelSchema.parse(model);
   return transaction(async () => {
     await lockInstallation();
     // 必须在锁内再次检查，不能依赖表单打开时的旧状态。
@@ -93,6 +101,8 @@ export async function createInstallationAccount(username: string, passwordHash: 
       'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password) VALUES (?,?,?,?,?,?)',
       [id, username, contactHash(`unbound:${id}`), seal(''), 0, passwordHash],
     );
+    // 管理员和服务配置在同一个事务提交，任一写入失败都不能留下半初始化站点。
+    await writeSiteSetting('model', configuration);
     await writeSiteSetting('installation', { ownerId: id, completedAt: Date.now() });
     return id;
   });

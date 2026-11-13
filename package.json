@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
     "mail:check": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/check-mail.mjs",
+    "model:check": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/check-model.mjs",
     "setup:token": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/setup.mjs token",
     "setup:admin": "node --env-file-if-exists=.env.local --experimental-strip-types scripts/setup.mjs admin",
     "format": "prettier --write app lib scripts tests deploy next.config.ts package.json",

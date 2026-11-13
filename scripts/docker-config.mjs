@@ -18,7 +18,7 @@ try {
   } finally {
     await file.close();
   }
-  console.log('已生成 .env.docker，请填写自己的服务 API Key、接口地址和模型，并保存配置。');
+  console.log('已生成 .env.docker。启动后请在网页初始化时填写并验证自己的模型服务与 API Key。');
 } catch (error) {
   console.error(error?.code === 'EEXIST' ? '.env.docker 已存在，未覆盖。' : '生成容器配置失败。');
   process.exitCode = 1;

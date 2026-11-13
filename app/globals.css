@@ -2342,8 +2342,51 @@ p {
 
 /* Personal accounts */
 .setup-page .setup-card {
-  width: min(100%, 480px);
+  width: min(100%, 600px);
   margin: 24px auto;
+}
+/* 部署设置使用独立分组，长地址和窄屏都不得撑破表单。 */
+.model-fields {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+  margin: 24px 0;
+}
+.model-fields legend {
+  padding: 0 8px;
+  font-weight: 600;
+}
+.model-fields select {
+  width: 100%;
+  min-width: 0;
+  margin-top: 7px;
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: white;
+  color: inherit;
+  font: inherit;
+}
+.model-fields small {
+  display: block;
+  margin-top: 7px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.model-fields details {
+  margin: 16px 0;
+}
+.model-fields summary {
+  cursor: pointer;
+}
+.model-settings-modal {
+  width: min(100%, 620px);
+}
+.model-fields a,
+.setup-card > a {
+  color: #1492e6;
+  font-size: 14px;
 }
 .setup-card > .button {
   width: 100%;

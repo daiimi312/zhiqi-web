@@ -16,6 +16,7 @@ import {
 } from './installation.ts';
 // 在处理请求前校验字段类型、长度和格式。
 import { z } from 'zod';
+import { modelSchema, verifyModel } from './model-settings.ts';
 // 统一使用项目的参数化查询和事务接口访问数据库。
 import { query, transaction } from './store.ts';
 // 联系方式使用摘要查询、密文保存，会话令牌只保存摘要。
@@ -248,6 +249,7 @@ export async function handleAuth(request: Request, action: string) {
         username: usernameSchema,
         password: passwordSchema,
         confirmPassword: passwordSchema,
+        model: modelSchema,
       })
       .strict()
       .parse(body);
@@ -256,7 +258,13 @@ export async function handleAuth(request: Request, action: string) {
     const expected = await installationToken();
     if (!timingSafeEqual(Buffer.from(digest(input.token)), Buffer.from(digest(expected))))
       throw new AuthError('部署密钥不正确', 403);
-    const id = await createInstallationAccount(input.username, await hashPassword(input.password));
+    // 部署密钥核对成功后才访问模型接口，验证失败不创建账号或保存任何 Key。
+    await verifyModel(input.model);
+    const id = await createInstallationAccount(
+      input.username,
+      await hashPassword(input.password),
+      input.model,
+    );
     if (!id) throw new AuthError('网站已初始化，请直接登录', 409);
     // 首个账号可以先不绑定邮箱，创建后签发正常的登录会话。
     return reply({ username: input.username, message: '初始化完成' }, await session(id, request));

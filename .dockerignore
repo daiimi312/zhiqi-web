@@ -9,9 +9,12 @@
 !app/**
 !lib/
 !lib/**
+!public/
+!public/**
 !scripts/
 !scripts/setup.mjs
 !scripts/check-mail.mjs
+!scripts/check-model.mjs
 !deploy/
 !deploy/container.mjs
 # macOS 元数据没有构建用途，即使位于源码目录也排除。

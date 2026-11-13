@@ -4,7 +4,9 @@ import { query } from './store.ts';
 import { seal, unseal } from './crypto.ts';
 
 /** 读取固定名称的配置；权限由调用方在进入配置接口前校验。 */
-export async function readSiteSetting<T>(id: 'installation' | 'mail'): Promise<T | undefined> {
+export async function readSiteSetting<T>(
+  id: 'installation' | 'mail' | 'model',
+): Promise<T | undefined> {
   // 配置名称由服务端固定，不接收页面任意指定的记录名。
   const [row] = await query('SELECT body FROM site_settings WHERE id=?', [id]);
   // 没有站点级配置时允许调用方继续使用原有环境配置。
@@ -12,7 +14,7 @@ export async function readSiteSetting<T>(id: 'installation' | 'mail'): Promise<T
 }
 
 /** 使用参数绑定和数据库原子写入更新一份加密配置。 */
-export async function writeSiteSetting(id: 'installation' | 'mail', value: unknown) {
+export async function writeSiteSetting(id: 'installation' | 'mail' | 'model', value: unknown) {
   // 数据库只保存密文，日志和响应不包含明文授权信息。
   const body = seal(JSON.stringify(value));
   const sql = process.env.DATABASE_URL

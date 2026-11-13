@@ -13,7 +13,7 @@ npm run dev
 
 浏览器打开 `http://127.0.0.1:3000`。本机配置在 `.env.local`，业务数据在 `.data`，两者均不进入 Git。空站点先显示初始化页面，没有默认账号。
 
-运行 `npm run setup:token` 获取部署密钥，再在页面创建首个账号密码；此账号暂不需要邮箱。登录后点击账号旁的“发件邮箱设置”，选择服务商并填写授权信息。详细步骤见 [首次部署与验收](docs/首次部署与验收.md)。
+运行 `npm run setup:token` 获取部署密钥，再在页面创建首个账号密码，并必填自己的模型服务、模型名及 API Key；通过 JSON、工具调用和流式验证后才完成初始化。此账号暂不需要邮箱。登录后点击账号旁的“发件邮箱设置”，选择服务商并填写授权信息。详细步骤见 [首次部署与验收](docs/首次部署与验收.md)。
 
 本地未配置发信服务时，可在 `.env.local` 中显式设置 `ALLOW_UNVERIFIED_REGISTRATION=1` 进行开发。正式站点要求邮箱验证码，不启用此开关。
 
@@ -21,7 +21,7 @@ npm run dev
 
 ## 提交和发布
 
-Docker 打包及独立 MySQL 部署见 [Docker 部署](docs/Docker部署.md)。
+完整网页手册见 [部署手册](public/deploy.html)，网站启动后也可直接访问 `/deploy.html`，无需登录。Docker 打包及独立 MySQL 部署见 [Docker 部署](docs/Docker部署.md)。
 
 已经配置私有远端 `deploy`，地址为 `deploy-server:/srv/git/example-app.git`。SSH 专用密钥位于本机 `~/.ssh/id_ed25519_zhiqi_deploy`，不放入项目。
 
@@ -45,7 +45,7 @@ npm run deploy:status
 
 服务器在独立目录安装依赖、检查格式和类型、执行测试、构建。以上步骤成功后才短暂停止服务并替换程序；启动失败会恢复上一构建。构建失败后可直接重新运行发布命令，不必额外制造提交。
 
-发布不修改服务器 `.env.local` 和 `.data`。数据库连接、加密密钥、发信配置和整理服务参数只保存在运行环境；不能把这些配置填进源码或 `.env.example`。
+发布不修改服务器 `.env.local` 和 `.data`。数据库连接与加密密钥保存在运行环境，网页保存的发信及模型配置加密保存在数据库；不能把这些配置填进源码或 `.env.example`。
 
 ## 代码检查
 
@@ -60,21 +60,23 @@ npm test
 
 ## 目录
 
-| 位置 | 内容 |
-| --- | --- |
-| `app/page.tsx` | 会话切换、事项导航、上传、待办和原文抽屉 |
-| `app/api/[...parts]/route.ts` | 业务接口、登录校验与用户范围 |
-| `lib/auth.ts` | 注册、会话、邮箱验证和密码找回 |
-| `lib/mail.ts` | 发件服务选择、SMTP 授权和邮件提交 |
-| `lib/installation.ts`、`lib/mail-admin.ts` | 首次部署、部署管理员权限与网页邮箱配置 |
-| `lib/site-settings.ts` | 站点配置加密读写 |
-| `lib/store.ts`、`lib/crypto.ts` | 用户隔离、事务和数据加密 |
-| `lib/parse.ts`、`lib/pdf.ts`、`lib/web.ts` | 文件与公开网页读取 |
-| `lib/eligibility.ts` | 分组匹配与资格逐项比较 |
-| `lib/core.ts` | 日期、待办与日历导出 |
-| `lib/workflow.ts`、`lib/llm.ts` | 通知核对流程与服务端请求 |
-| `deploy/` | 受限 Git 入口、发布检查和服务配置 |
-| `scripts/deploy.mjs` | 本机发布命令 |
+| 位置                                       | 内容                                               |
+| ------------------------------------------ | -------------------------------------------------- |
+| `app/page.tsx`                             | 会话切换、事项导航、上传、待办和原文抽屉           |
+| `app/api/[...parts]/route.ts`              | 业务接口、登录校验与用户范围                       |
+| `lib/auth.ts`                              | 注册、会话、邮箱验证和密码找回                     |
+| `lib/mail.ts`                              | 发件服务选择、SMTP 授权和邮件提交                  |
+| `lib/installation.ts`、`lib/mail-admin.ts` | 首次部署、部署管理员权限与网页邮箱配置             |
+| `lib/site-settings.ts`                     | 站点配置加密读写                                   |
+| `lib/model-*.ts`、`app/model-*.tsx`        | 模型厂商选项、初始化验证、运行配置隔离与管理员设置 |
+| `public/deploy.html`                       | 可离线阅读的详细部署网页                           |
+| `lib/store.ts`、`lib/crypto.ts`            | 用户隔离、事务和数据加密                           |
+| `lib/parse.ts`、`lib/pdf.ts`、`lib/web.ts` | 文件与公开网页读取                                 |
+| `lib/eligibility.ts`                       | 分组匹配与资格逐项比较                             |
+| `lib/core.ts`                              | 日期、待办与日历导出                               |
+| `lib/workflow.ts`、`lib/llm.ts`            | 通知核对流程与服务端请求                           |
+| `deploy/`                                  | 受限 Git 入口、发布检查和服务配置                  |
+| `scripts/deploy.mjs`                       | 本机发布命令                                       |
 
 业务函数旁的注释说明输入来源、权限边界、事务范围和失败处理，修改时应一起维护。
 

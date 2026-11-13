@@ -13,6 +13,10 @@ import { seal, unseal } from '@/lib/crypto';
 // 初始化状态与配置权限由服务端检查，不能依赖页面是否显示按钮。
 import { installationRequired, installationToken, isSiteAdministrator } from '@/lib/installation';
 import { handleMailSettings } from '@/lib/mail-admin';
+import { handleModelSettings } from '@/lib/model-admin';
+import { savedModel } from '@/lib/model-config-store';
+import { withModel } from '@/lib/model-runtime';
+import { ModelConfigurationError } from '@/lib/model-settings';
 import {
   withOwner,
   dataDir,
@@ -95,12 +99,14 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     // 配置接口自行校验当前账号的部署管理员权限，并只返回脱敏结果。
     if (resource === 'settings' && id === 'mail' && !action)
       return await handleMailSettings(request);
+    if (resource === 'settings' && id === 'model' && !action)
+      return await handleModelSettings(request);
     // 身份仅从有效会话读取，不能采信客户端指定的用户 ID。
     const user = await currentUser(request);
     // 未登录时立即停止，不进入任何事项、文件或个人资料查询。
     if (!user) throw new AuthError();
     // 后续事项、文件、索引和问答均在该用户范围内读取。
-    return await withOwner(user.id, async () => {
+    const execute = async () => {
       // 个人资料接口没有可由前端指定的用户 ID，固定操作当前账号。
       if (resource === 'profile' && !id) {
         // 当前用户没有资料时返回全空结构，不回退到其他账号。
@@ -600,8 +606,12 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       }
       // 未命中的资源或操作明确返回 404。
       return json({ error: '接口不存在' }, 404);
-    });
+    };
+    // 同一请求同时固定账号归属与模型配置，二者都不能使用全局可变状态。
+    return await withModel(await savedModel(), () => withOwner(user.id, execute));
   } catch (error) {
+    // 只返回固定的配置验证提示，不暴露 Key、地址鉴权串或厂商响应正文。
+    if (error instanceof ModelConfigurationError) return json({ error: error.message }, 502);
     // 网络故障保留固定代号，客户端可尝试公开网页的浏览器备用读取，不把参数或鉴权错误当作故障重试。
     if (error instanceof WebReadError) return json({ error: error.message, code: error.code }, 503);
     // 账号模块的业务错误保留其明确状态码。

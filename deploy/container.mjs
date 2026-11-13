@@ -27,7 +27,9 @@ try {
     await import('../scripts/setup.mjs');
   } else if (command === 'mail:check') {
     await import('../scripts/check-mail.mjs');
-  } else throw new Error('容器命令支持 start、setup:token、setup:admin、mail:check');
+  } else if (command === 'model:check') {
+    await import('../scripts/check-model.mjs');
+  } else throw new Error('容器命令支持 start、setup:token、setup:admin、mail:check、model:check');
 } catch (error) {
   // 不输出环境对象或底层连接错误，避免数据库密码出现在容器日志。
   console.error(

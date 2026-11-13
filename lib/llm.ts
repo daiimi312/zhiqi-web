@@ -1,4 +1,6 @@
 import { eventData, partialAnswer } from './events.ts';
+import { currentModel, modelRequestBody } from './model-runtime.ts';
+import { modelFetch } from './model-settings.ts';
 
 // 仅保存可公开展示的故障分类，不携带接口地址、授权信息或供应商响应正文。
 export class ServiceRequestError extends Error {
@@ -50,33 +52,20 @@ export function serviceFailure(error: unknown): ServiceRequestError | undefined 
 }
 
 // 模型名称只从服务器配置读取，未配置时使用默认服务模型。
-export const modelName = () => process.env.AI_MODEL || 'deepseek-flash';
+export const modelName = () => currentModel().model;
 /**
  * 统一构造服务请求，只从服务器环境读取地址与密钥。
  * 请求合并调用方取消信号和 90 秒超时，响应错误不向浏览器暴露供应商配置。
  */
 export async function chatRequest(body: Record<string, unknown>, signal?: AbortSignal) {
   // 去除接口地址末尾斜杠，避免拼接路径时产生重复分隔符。
-  const base = (process.env.AI_BASE_URL || 'https://api.deepseek.com/v1').replace(/\/$/, '');
-  // 使用兼容的对话接口发送请求，密钥只放在服务端请求头中。
-  const response = await fetch(`${base}/chat/completions`, {
-    method: 'POST',
-    signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(90000)])
-      : AbortSignal.timeout(90000),
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${process.env.AI_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: modelName(),
-      stream: false,
-      thinking: { type: 'disabled' },
-      temperature: 0.15,
-      max_tokens: 8192,
-      ...body,
-    }),
-  }).catch((error) => {
+  const configuration = currentModel();
+  // 同一次请求固定厂商、地址和 Key；供应商专有参数只加给对应服务。
+  const response = await modelFetch(
+    configuration,
+    modelRequestBody(configuration, body),
+    signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
+  ).catch((error) => {
     // 用户取消优先退出，不能把主动停止转换成需要保存的兜底回答。
     signal?.throwIfAborted();
     throw serviceFailure(error) || error;
