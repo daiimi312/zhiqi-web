@@ -125,4 +125,11 @@ test('video questions exclude generic scoring requirements while retaining real 
     rankChunks('视频有什么具体要求？', splitChunks({ ...notice, pages: [notice.pages[0]] })).length,
     0,
   );
+  // 混合问题不能因为含有“视频”就丢弃另一份文档中的源码要求。
+  const combined = rankChunks(
+    '视频和源代码分别有什么要求？',
+    splitChunks({ ...notice, pages: [...notice.pages, '源代码要求：提供完整仓库链接。'] }),
+  );
+  assert.ok(combined.some((chunk) => chunk.text.includes('功能演示视频')));
+  assert.ok(combined.some((chunk) => chunk.text.includes('完整仓库链接')));
 });

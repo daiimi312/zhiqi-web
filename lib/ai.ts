@@ -4,6 +4,7 @@ import { extractRules, rankChunks, splitChunks } from './core.ts';
 import { extractionBatches } from './extraction.ts';
 import { isEligibilityText, providedEquipment, splitRequirement } from './notice-rules.ts';
 import { workflowAnswer, type AnswerOptions } from './workflow.ts';
+import { videoOnlyQuestion } from './retrieval.ts';
 import type { Chunk, Field, NoticeDocument, Source, WorkflowStep } from './types';
 
 // 仅服务器配置接口密钥后才启用远程整理。
@@ -442,7 +443,7 @@ export async function answer(
           ?.pages[source.page - 1]?.replace(/\s/g, '')
           .includes(source.quote.replace(/\s/g, '')),
       );
-      if (/视频|录屏|\bvideo\b|\bmp4\b/i.test(question)) {
+      if (videoOnlyQuestion(question)) {
         // 网络中断时直接展示命中主题的完整原文行，避免把长片段开头的评分介绍当作视频要求。
         // 不改写引文、不推断时长或格式，每一行仍能在授权文档原页中逐字回查。
         const lines = grounded.flatMap((source) =>

@@ -37,6 +37,11 @@ function tokens(input: string) {
   // 删除停用词后返回可用于匹配的词项。
   return result.filter((token) => !stop.has(token));
 }
+
+// 只有单独询问视频时收窄主题；同时询问代码、日期等内容时保留跨条款检索能力。
+export const videoOnlyQuestion = (question: string) =>
+  /视频|录屏|\bvideo\b|\bmp4\b/i.test(question) &&
+  !/代码|源码|文档|图片|资格|人数|组队|报名|日期|截止|评审|评分/.test(question);
 /**
  * 使用中文双字词、英文词与低权重同义词进行 BM25 排序。
  * 调用者负责先限定用户和事项范围；没有词项命中时返回空数组，不把任意片段当成答案依据。
@@ -47,7 +52,7 @@ export function retrieve(question: string, chunks: Chunk[], limit = 6) {
   if (!chunks.length) return [];
   // 视频问题必须有视频或录屏相关依据；“具体要求”等通用词不能把评分、商业介绍混进结果。
   // 仅对明确的视频问题限定主题，普通材料问题仍可检索文档、代码等其他材料。
-  const videoQuestion = /视频|录屏|\bvideo\b|\bmp4\b/i.test(question);
+  const videoQuestion = videoOnlyQuestion(question);
   // 用户原问题中的词设置较高权重，优先保留直接匹配。
   const weights = new Map(tokens(question).map((term) => [term, 1.5]));
   // 为时间、材料、源码和资格类问题准备少量同义检索词。
