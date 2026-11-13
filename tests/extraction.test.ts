@@ -389,4 +389,62 @@ test('a failed tool workflow returns clearly labeled source excerpts instead of 
   const result = await answer('视频要求', [], [document], { fields: [], tasks: [] });
   assert.equal(result.mode, '原文摘录');
   assert.ok(result.sources[0].quote.includes('三分钟'));
+  assert.ok(result.steps);
+  assert.ok(result.steps.some((step) => step.status === 'done'));
+  assert.ok(!result.steps.some((step) => step.detail?.includes('来源校验')));
+});
+
+test('connection timeouts preserve completed workflow steps and do not pretend citations failed', async (t) => {
+  const previous = process.env.AI_API_KEY;
+  process.env.AI_API_KEY = 'synthetic-timeout-test';
+  t.after(() => {
+    if (previous === undefined) delete process.env.AI_API_KEY;
+    else process.env.AI_API_KEY = previous;
+  });
+  t.mock.method(console, 'error', () => undefined);
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    const request = JSON.parse(String(options.body));
+    if (request.tools)
+      return Response.json({
+        choices: [
+          {
+            message: {
+              tool_calls: [
+                {
+                  id: 'search',
+                  type: 'function',
+                  function: { name: 'search_notices', arguments: '{"query":"视频要求"}' },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    // 模拟 TCP 多地址连接超时，不把底层错误正文或配置值放入返回内容。
+    throw new TypeError('fetch failed', {
+      cause: new AggregateError([
+        Object.assign(new Error('private transport detail'), { code: 'ETIMEDOUT' }),
+      ]),
+    });
+  });
+  const document = doc([
+    '商业模式创新、用户体验创新六个维度说明作品特色。\n视频要求：MP4格式，三分钟。\n评审标准按创新性评分。',
+  ]);
+  const result = await answer('视频有什么具体要求？', [], [document], {
+    fields: [],
+    tasks: [],
+    onEvent: () => {},
+  });
+  assert.match(result.text, /连接超时/);
+  assert.ok(result.steps);
+  assert.ok(!result.text.includes('商业模式'));
+  assert.ok(!result.text.includes('评审标准'));
+  assert.ok(result.steps.some((step) => step.id === 'tool-1' && step.status === 'done'));
+  assert.ok(result.steps.some((step) => step.id === 'generation' && step.status === 'error'));
+  assert.ok(!result.steps.some((step) => step.status === 'running'));
+  assert.ok(!JSON.stringify(result).includes('来源校验'));
+  assert.ok(!JSON.stringify(result).includes('private transport detail'));
+  assert.ok(
+    result.sources.every((source) => document.pages[source.page - 1].includes(source.quote)),
+  );
 });

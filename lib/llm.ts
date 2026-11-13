@@ -1,5 +1,54 @@
 import { eventData, partialAnswer } from './events.ts';
 
+// 仅保存可公开展示的故障分类，不携带接口地址、授权信息或供应商响应正文。
+export class ServiceRequestError extends Error {
+  readonly kind: 'timeout' | 'connection' | 'configuration' | 'unavailable';
+  readonly status?: number;
+  constructor(kind: 'timeout' | 'connection' | 'configuration' | 'unavailable', status?: number) {
+    super(
+      kind === 'timeout'
+        ? '回答服务连接超时，请稍后重试'
+        : kind === 'connection'
+          ? '暂时无法连接回答服务，请稍后重试'
+          : kind === 'configuration'
+            ? '回答服务配置异常，请联系管理员检查'
+            : '回答服务暂时不可用，请稍后重试',
+    );
+    this.name = 'ServiceRequestError';
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+/** 将连接或读取响应时的网络异常转换成固定提示，其他程序错误仍由调用方区分。 */
+export function serviceFailure(error: unknown): ServiceRequestError | undefined {
+  if (error instanceof ServiceRequestError) return error;
+  if (!(error instanceof Error)) return undefined;
+  // 多地址连接失败可能包装在 AggregateError 内，只读取错误代号，不传播原始异常。
+  const cause = error.cause as { code?: string; errors?: { code?: string }[] } | undefined;
+  const codes = [
+    cause?.code,
+    ...(Array.isArray(cause?.errors) ? cause.errors.map((item) => item.code) : []),
+  ];
+  if (
+    error.name === 'TimeoutError' ||
+    codes.some((code) => code && /^(ETIMEDOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT)$/.test(code))
+  )
+    return new ServiceRequestError('timeout');
+  if (
+    (error instanceof TypeError && error.message === 'fetch failed') ||
+    codes.some(
+      (code) =>
+        code &&
+        /^(EHOSTUNREACH|ENETUNREACH|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|UND_ERR_SOCKET)$/.test(
+          code,
+        ),
+    )
+  )
+    return new ServiceRequestError('connection');
+  return undefined;
+}
+
 // 模型名称只从服务器配置读取，未配置时使用默认服务模型。
 export const modelName = () => process.env.AI_MODEL || 'deepseek-flash';
 /**
@@ -27,9 +76,17 @@ export async function chatRequest(body: Record<string, unknown>, signal?: AbortS
       max_tokens: 8192,
       ...body,
     }),
+  }).catch((error) => {
+    // 用户取消优先退出，不能把主动停止转换成需要保存的兜底回答。
+    signal?.throwIfAborted();
+    throw serviceFailure(error) || error;
   });
   // 服务返回错误状态时终止，不把供应商错误正文直接传给浏览器。
-  if (!response.ok) throw new Error(`整理服务暂时不可用，请稍后重试（${response.status}）`);
+  if (!response.ok)
+    throw new ServiceRequestError(
+      response.status === 401 || response.status === 403 ? 'configuration' : 'unavailable',
+      response.status,
+    );
   // 响应状态正常后交给完整读取或流式读取分支处理。
   return response;
 }

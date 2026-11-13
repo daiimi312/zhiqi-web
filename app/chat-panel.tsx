@@ -25,13 +25,18 @@ type Props = {
 function Steps({ steps, running = false }: { steps: WorkflowStep[]; running?: boolean }) {
   // 没有实际步骤时不显示空记录框。
   if (!steps.length) return null;
+  // 旧记录可能只有失败步骤，不能把失败概括为“0 步完成”。
+  const completed = steps.filter((step) => step.status === 'done').length;
+  const failed = steps.some((step) => step.status === 'error');
   return (
     <details className="workflow-trace" open={running || undefined}>
       <summary>
         <Sparkles size={13} />
         {running
           ? '正在核对通知'
-          : `处理记录 · ${steps.filter((step) => step.status === 'done').length} 步完成`}
+          : failed && !completed
+            ? '处理记录 · 回答未完成'
+            : `处理记录 · ${completed} 步完成${failed ? '，回答未完成' : ''}`}
       </summary>
       <ol>
         {steps.map((step) => (

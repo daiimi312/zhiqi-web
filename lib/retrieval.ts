@@ -45,6 +45,9 @@ export function retrieve(question: string, chunks: Chunk[], limit = 6) {
   // 中文双字词与英文单词共同索引；领域同义词以较低权重补充，不覆盖原问题。
   // 没有当前用户可用的原文片段时直接返回空结果。
   if (!chunks.length) return [];
+  // 视频问题必须有视频或录屏相关依据；“具体要求”等通用词不能把评分、商业介绍混进结果。
+  // 仅对明确的视频问题限定主题，普通材料问题仍可检索文档、代码等其他材料。
+  const videoQuestion = /视频|录屏|\bvideo\b|\bmp4\b/i.test(question);
   // 用户原问题中的词设置较高权重，优先保留直接匹配。
   const weights = new Map(tokens(question).map((term) => [term, 1.5]));
   // 为时间、材料、源码和资格类问题准备少量同义检索词。
@@ -98,7 +101,11 @@ export function retrieve(question: string, chunks: Chunk[], limit = 6) {
       // 保留原片段的文档 ID、页码和正文，同时附加相关性分数。
       return { ...document.chunk, score };
     })
-    .filter((document) => document.score > 0)
+    .filter(
+      (document) =>
+        document.score > 0 &&
+        (!videoQuestion || /视频|录屏|\bvideo\b|\bmp4\b|\bmov\b/i.test(document.text)),
+    )
     .sort((a, b) => b.score - a.score)
     .slice(0, limit);
 }

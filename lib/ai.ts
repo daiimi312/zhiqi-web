@@ -4,11 +4,11 @@ import { extractRules, rankChunks, splitChunks } from './core.ts';
 import { extractionBatches } from './extraction.ts';
 import { isEligibilityText, providedEquipment, splitRequirement } from './notice-rules.ts';
 import { workflowAnswer, type AnswerOptions } from './workflow.ts';
-import type { Chunk, Field, NoticeDocument, Source } from './types';
+import type { Chunk, Field, NoticeDocument, Source, WorkflowStep } from './types';
 
 // 仅服务器配置接口密钥后才启用远程整理。
 export const aiConfigured = () => Boolean(process.env.AI_API_KEY);
-import { completion } from './llm.ts';
+import { completion, serviceFailure } from './llm.ts';
 export { completion };
 
 /**
@@ -399,42 +399,93 @@ export async function answer(
   }));
   // 有业务上下文和服务配置时优先进入受限工具核对流程。
   if (options && aiConfigured() && chunks.length) {
+    // 流式步骤在失败时也应保留，不用一个空的失败步骤覆盖已经完成的核对记录。
+    const progress = new Map<string, WorkflowStep>();
     try {
       // 工作流只获得当前事项已授权的片段、通知和个人条件。
-      return await workflowAnswer(question, chunks, documents, selected, options);
+      return await workflowAnswer(question, chunks, documents, selected, {
+        ...options,
+        ...(options.onEvent
+          ? {
+              onEvent: (event) => {
+                if (event.type === 'step') progress.set(event.step.id, event.step);
+                options.onEvent?.(event);
+              },
+            }
+          : {}),
+      });
     } catch (error) {
       // 用户取消后立即终止，不继续生成兜底回答。
       options.signal?.throwIfAborted();
+      const failure = serviceFailure(error);
+      // 网络、配置和引用校验分别提示，不能把连接失败误写成“来源校验失败”。
+      const reason = failure
+        ? failure.message
+        : error instanceof Error && /引用|来源/.test(error.message)
+          ? '回答来源未通过校验，请重新提问'
+          : '本次回答未完成，请稍后重试';
       // 只记录错误类别，避免把密钥、通知正文或用户资料写入日志。
       console.error(
         'Notice answer failed',
-        error instanceof z.ZodError
-          ? error.issues.map((issue) => ({ code: issue.code, path: issue.path }))
-          : error instanceof Error
-            ? error.name
-            : 'Unknown',
+        failure
+          ? { kind: failure.kind, status: failure.status }
+          : error instanceof z.ZodError
+            ? error.issues.map((issue) => ({ code: issue.code, path: issue.path }))
+            : error instanceof Error
+              ? error.name
+              : 'Unknown',
       );
       // 兜底摘录也必须重新验证原文，不能返回伪造引用。
-      const grounded = sources.filter((source) =>
+      let grounded = sources.filter((source) =>
         documents
           .find((document) => document.id === source.documentId)
           ?.pages[source.page - 1]?.replace(/\s/g, '')
           .includes(source.quote.replace(/\s/g, '')),
       );
+      if (/视频|录屏|\bvideo\b|\bmp4\b/i.test(question)) {
+        // 网络中断时直接展示命中主题的完整原文行，避免把长片段开头的评分介绍当作视频要求。
+        // 不改写引文、不推断时长或格式，每一行仍能在授权文档原页中逐字回查。
+        const lines = grounded.flatMap((source) =>
+          source.quote
+            .split('\n')
+            .filter((line) => /视频|录屏|\bvideo\b|\bmp4\b/i.test(line))
+            .map((quote) => ({ ...source, quote: quote.trim() })),
+        );
+        // 仅存在实际提交、材料或录制条款时才排除“音视频能力”等技术方向说明。
+        const requirements = lines.filter((source) =>
+          /提交|材料|提供|演示|录屏|录制|上传|要求|格式|时长|分钟|分辨率|\bmp4\b/i.test(
+            source.quote,
+          ),
+        );
+        grounded = Array.from(
+          new Map(
+            (requirements.length ? requirements : lines).map((source) => [
+              JSON.stringify([source.documentId, source.page, source.quote]),
+              source,
+            ]),
+          ).values(),
+        );
+      }
+      const steps: WorkflowStep[] = [
+        // 已完成步骤保持原样；仍在进行的步骤明确标为失败，不显示为持续加载。
+        ...Array.from(progress.values(), (step) =>
+          step.status === 'running' ? { ...step, status: 'error' as const, detail: reason } : step,
+        ),
+        {
+          id: 'fallback-search',
+          label: '检索通知原文',
+          status: 'done',
+          detail: `找到 ${grounded.length} 条可回查原文的片段`,
+        },
+        { id: 'fallback', label: '回答未完成', status: 'error', detail: reason },
+      ];
       return {
         text: grounded.length
-          ? `回答未完成，以下为相关原文：\n\n${grounded.map((source, index) => `[${index + 1}] ${source.quote}`).join('\n\n')}`
-          : '资料中未找到相关说明，请补充通知后重试。',
+          ? `${reason}。以下为当前通知的相关原文：\n\n${grounded.map((source, index) => `[${index + 1}] ${source.quote}`).join('\n\n')}`
+          : `${reason}。当前通知中未检索到相关说明，请核对原文或补充通知。`,
         sources: grounded,
         mode: '原文摘录',
-        steps: [
-          {
-            id: 'fallback',
-            label: '已回退到原文',
-            status: 'error' as const,
-            detail: '本次回答未通过来源校验，已保留相关原文',
-          },
-        ],
+        steps,
       };
     }
   }

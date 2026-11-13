@@ -107,3 +107,22 @@ test('retrieval is grounded in stored chunks and returns no result for unrelated
   assert.ok(results[0].text.includes('MP4'));
   assert.equal(rankChunks('宇宙飞船燃料', chunks).length, 0);
 });
+
+test('video questions exclude generic scoring requirements while retaining real video evidence', () => {
+  const notice: NoticeDocument = {
+    ...document,
+    pages: [
+      '商业模式创新、用户体验创新六个维度说明作品特色，具体要求请核对评分。',
+      '提交材料建议包含源代码、功能演示视频、作品说明文档。',
+    ],
+  };
+  const results = rankChunks('视频有什么具体要求？', splitChunks(notice));
+  assert.equal(results.length, 1);
+  assert.equal(results[0].page, 2);
+  assert.ok(results[0].text.includes('功能演示视频'));
+  // 原文未提及时不能因“要求”这类通用词返回评分段落充作视频依据。
+  assert.equal(
+    rankChunks('视频有什么具体要求？', splitChunks({ ...notice, pages: [notice.pages[0]] })).length,
+    0,
+  );
+});
