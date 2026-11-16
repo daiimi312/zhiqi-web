@@ -31,6 +31,7 @@ if (dataDir === path.parse(dataDir).root || dataDir === process.cwd()) {
 
 // 只删除这里明确列出的业务表，不删除系统库或其他应用表。
 const tables = [
+  'import_jobs',
   'user_chunks',
   'user_workspaces',
   'user_profiles',

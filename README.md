@@ -93,3 +93,7 @@ node --env-file=.env.local scripts/reset-data.mjs --all-user-data --database=zhi
 命令删除网站全部账号、会话、邮箱验证记录、个人条件、事项、索引和上传文件，不生成包含旧资料的新备份。仅清空当前数据目录；若曾另外保存业务备份，管理员也需清理对应副本。全局服务配置保留。
 
 开发环境清空本地数据使用 `--database=local`。不要用此维护命令代替正常的事项删除功能。
+
+## 微信小程序
+
+知期随手办位于 [miniprogram](miniprogram/README.md)，复用当前后端、账号与 MySQL。支持网页、PDF、图片和文字导入，以及要求核对、待办和原文问答。小程序接入与检查步骤见该目录说明；AppID、正式 HTTPS 域名和订阅消息需由部署者配置。

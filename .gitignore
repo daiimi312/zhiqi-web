@@ -7,3 +7,6 @@ node_modules/
 next-env.d.ts
 # 容器镜像与可传输发布包只保存在本机或部署主机，不提交大文件。
 dist/
+
+# 小程序本机开发设置可能包含个人 AppID 与调试地址。
+miniprogram/project.private.config.json

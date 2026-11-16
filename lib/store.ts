@@ -1,3 +1,4 @@
+import { unlink } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DatabaseSync } from 'node:sqlite';
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
@@ -89,6 +90,8 @@ async function init() {
     `CREATE TABLE IF NOT EXISTS user_workspaces (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, body LONGTEXT NOT NULL${useMysql() ? ', INDEX workspace_owner (owner_id)' : ''})`,
     'CREATE TABLE IF NOT EXISTS user_chunks (workspace_id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL)',
     'CREATE TABLE IF NOT EXISTS user_profiles (owner_id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL)',
+    // 移动端后台导入任务只记录归属与进度，原始输入另行加密暂存。
+    'CREATE TABLE IF NOT EXISTS import_jobs (id VARCHAR(64) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, state VARCHAR(16) NOT NULL, error TEXT NOT NULL, updated_at BIGINT NOT NULL)',
     // 站点配置与个人业务资料分开保存，配置正文使用相同的数据密钥加密。
     'CREATE TABLE IF NOT EXISTS site_settings (id VARCHAR(40) PRIMARY KEY, body LONGTEXT NOT NULL)',
   ];
@@ -280,14 +283,26 @@ export async function getChunks(id: string): Promise<Chunk[]> {
  * 在同一事务内删除当前用户的事项及索引。原始文件由接口层在事务成功后清理。
  */
 export async function deleteWorkspace(id: string) {
-  await transaction(async () => {
+  const jobs = await transaction(async () => {
     // 删除前在事务内再次检查所有权并锁定事项。
     await getWorkspace(id, true);
+    // 先取本事项后台任务编号，事务提交后清理加密暂存，不留下失败任务原文。
+    const pending = await query('SELECT id FROM import_jobs WHERE workspace_id=? AND owner_id=?', [
+      id,
+      ownerId(),
+    ]);
+    await query('DELETE FROM import_jobs WHERE workspace_id=? AND owner_id=?', [id, ownerId()]);
     // 删除该事项原有索引，后续按同一事项重新写入或完成整体删除。
     await query('DELETE FROM user_chunks WHERE workspace_id=?', [id]);
     // 只删除当前用户拥有的事项，其他账号的数据不受影响。
     await query('DELETE FROM user_workspaces WHERE id=? AND owner_id=?', [id, ownerId()]);
+    return pending;
   });
+  await Promise.all(
+    jobs.map((job) =>
+      unlink(path.join(dataDir, 'imports', path.basename(String(job.id)))).catch(() => undefined),
+    ),
+  );
 }
 
 /**

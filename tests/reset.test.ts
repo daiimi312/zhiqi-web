@@ -38,6 +38,14 @@ test('全站清空命令要求显式目标，删除全部业务数据但保留�
     ]);
     await query('INSERT INTO rate_limits VALUES (?,?,?)', ['rate', 1, Date.now() + 1000]);
     await query('INSERT INTO user_workspaces VALUES (?,?,?)', ['workspace', 'user', 'encrypted']);
+    await query('INSERT INTO import_jobs VALUES (?,?,?,?,?,?)', [
+      'job',
+      'user',
+      'workspace',
+      'error',
+      '',
+      Date.now(),
+    ]);
     await query('INSERT INTO user_chunks VALUES (?,?)', ['workspace', 'encrypted']);
     await query('INSERT INTO user_profiles VALUES (?,?)', ['user', 'encrypted']);
     await writeSiteSetting('installation', { ownerId: 'user', completedAt: Date.now() });
@@ -56,6 +64,7 @@ test('全站清空命令要求显式目标，删除全部业务数据但保留�
     await closeStore();
     await run(process.execPath, [reset, '--all-user-data', '--database=local']);
     for (const table of [
+      'import_jobs',
       'users',
       'sessions',
       'challenges',

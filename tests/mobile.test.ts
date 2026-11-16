@@ -1,0 +1,237 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { mobileGateway } from '../lib/mobile.ts';
+
+const directory = await mkdtemp(path.join(tmpdir(), 'zhiqi-mobile-'));
+process.env.DATA_DIR = directory;
+process.env.DATA_ENCRYPTION_KEY = randomBytes(32).toString('hex');
+if (process.env.TEST_MYSQL_URL) {
+  assert.ok(new URL(process.env.TEST_MYSQL_URL).pathname.endsWith('_test'));
+  process.env.DATABASE_URL = process.env.TEST_MYSQL_URL;
+} else delete process.env.DATABASE_URL;
+delete process.env.AI_API_KEY;
+delete process.env.EMBEDDING_API_KEY;
+const { handleAuth, currentUser, hashPassword, AuthError } = await import('../lib/auth.ts');
+const {
+  query,
+  withOwner,
+  listWorkspaces,
+  saveWorkspace,
+  getWorkspace,
+  closeStore,
+  deleteWorkspace,
+} = await import('../lib/store.ts');
+const { contactHash, seal } = await import('../lib/crypto.ts');
+const { mobileWorkspace } = await import('../lib/mobile-view.ts');
+const { newWorkspace } = await import('../lib/workspace.ts');
+const { createImport, readImports, waitForImports } = await import('../lib/import-jobs.ts');
+
+const ownerA = randomUUID(),
+  ownerB = randomUUID();
+const nameA = 'mobile_' + randomBytes(5).toString('hex'),
+  nameB = 'mobile_' + randomBytes(5).toString('hex');
+// 使用真实密码派生、会话表和归属查询，测试小程序适配没有另建一套账号逻辑。
+test('mobile and browser share accounts while tokens, password changes and data remain isolated', async (t) => {
+  try {
+    for (const [id, username] of [
+      [ownerA, nameA],
+      [ownerB, nameB],
+    ])
+      await query('INSERT INTO users VALUES (?,?,?,?,?,?)', [
+        id,
+        username,
+        contactHash(username + '@example.com'),
+        seal(username + '@example.com'),
+        1,
+        await hashPassword('Mobile-123'),
+      ]);
+    const original = async (
+      request: Request,
+      context: { params: Promise<{ parts: string[] }> },
+    ) => {
+      const { parts } = await context.params;
+      try {
+        if (parts[0] === 'auth') return handleAuth(request, parts[1]);
+        const user = await currentUser(request);
+        if (!user) throw new AuthError();
+        return Response.json(
+          await withOwner(user.id, () => (parts[1] ? getWorkspace(parts[1]) : listWorkspaces())),
+        );
+      } catch (e) {
+        return Response.json(
+          { error: e instanceof Error ? e.message : 'failure' },
+          { status: 401 },
+        );
+      }
+    };
+    const mobile = mobileGateway(original);
+    const call = (
+      parts: string[],
+      body?: object,
+      token?: string,
+      extra: Record<string, string> = {},
+    ) =>
+      mobile(
+        new Request('https://site.example/api/mobile/' + parts.join('/'), {
+          method: body ? 'POST' : 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-real-ip': randomUUID(),
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...extra,
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+        { params: Promise.resolve({ parts }) },
+      );
+    const web = await handleAuth(
+      new Request('https://site.example/api/auth/login', {
+        method: 'POST',
+        headers: { 'x-real-ip': randomUUID() },
+        body: JSON.stringify({ identifier: nameA, password: 'Mobile-123' }),
+      }),
+      'login',
+    );
+    const cookie = web.headers.get('set-cookie')!;
+    const login = await call(['auth', 'login'], {
+      identifier: nameA + '@example.com',
+      password: 'Mobile-123',
+    });
+    const credentials = await login.json();
+    assert.match(credentials.token, /^[a-f\d]{64}$/);
+    assert.equal(login.headers.get('set-cookie'), null);
+    const other = await (
+      await call(['auth', 'login'], { identifier: nameB, password: 'Mobile-123' })
+    ).json();
+    const item = newWorkspace('private-a');
+    await withOwner(ownerA, () => saveWorkspace(item));
+    await t.test('same account sees website data, another account never does', async () => {
+      assert.equal(
+        (await (await call(['workspaces'], undefined, credentials.token)).json())[0].id,
+        item.id,
+      );
+      assert.deepEqual(await (await call(['workspaces'], undefined, other.token)).json(), []);
+      assert.equal((await call(['workspaces', item.id], undefined, other.token)).status, 401);
+      assert.equal(
+        (await call(['workspaces'], undefined, undefined, { Cookie: cookie })).status,
+        401,
+      );
+      assert.equal((await call(['workspaces'], undefined, 'malformed')).status, 401);
+    });
+    await t.test('cross-origin access and setup/configuration routes are blocked', async () => {
+      assert.equal(
+        (await call(['auth', 'login'], {}, undefined, { Origin: 'https://attacker.example' }))
+          .status,
+        403,
+      );
+      assert.equal((await call(['auth', 'setup'], {})).status, 404);
+      assert.equal((await call(['settings', 'model'], {})).status, 404);
+    });
+    await t.test(
+      'native POST override updates through PATCH without exposing cookie credentials',
+      async () => {
+        const echo = mobileGateway(async (request) =>
+          Response.json({
+            method: request.method,
+            body: await request.json(),
+            cookie: request.headers.get('cookie'),
+          }),
+        );
+        const response = await echo(
+          new Request('https://site.example/api/mobile/workspaces/x/tasks/y', {
+            method: 'POST',
+            headers: { 'X-Zhiqi-Method': 'PATCH', Authorization: `Bearer ${credentials.token}` },
+            body: JSON.stringify({ status: 'done' }),
+          }),
+          { params: Promise.resolve({ parts: ['workspaces', 'x', 'tasks', 'y'] }) },
+        );
+        assert.equal((await response.json()).method, 'PATCH');
+        assert.equal(
+          (await call(['workspaces'], {}, credentials.token, { 'X-Zhiqi-Method': 'DELETE' }))
+            .status,
+          400,
+        );
+      },
+    );
+    await t.test('changing password revokes both browser and old mobile sessions', async () => {
+      const response = await call(
+        ['auth', 'change-password'],
+        { currentPassword: 'Mobile-123', password: 'new-password' },
+        credentials.token,
+      );
+      const changed = await response.json();
+      assert.ok(changed.token && changed.token !== credentials.token);
+      assert.equal(
+        await currentUser(new Request('https://site.example', { headers: { Cookie: cookie } })),
+        null,
+      );
+      assert.equal((await call(['workspaces'], undefined, credentials.token)).status, 401);
+      assert.equal((await call(['workspaces'], undefined, changed.token)).status, 200);
+      await call(['auth', 'logout'], {}, changed.token);
+      assert.equal((await call(['workspaces'], undefined, changed.token)).status, 401);
+    });
+    await t.test(
+      'background imports deduplicate, persist and preserve account/workspace boundaries',
+      async () => {
+        const second = newWorkspace('private-b');
+        await withOwner(ownerB, () => saveWorkspace(second));
+        const form = new FormData();
+        form.set('text', '通知甲：请在2026年12月20日前提交参赛报名表。仅限本科在校学生参加。');
+        const job = await withOwner(ownerA, () => createImport(ownerA, item.id, form));
+        assert.equal(
+          (await withOwner(ownerA, () => createImport(ownerA, item.id, form))).id,
+          job.id,
+        );
+        await assert.rejects(() => readImports(ownerB, item.id, job.id));
+        await waitForImports();
+        assert.equal(
+          ((await readImports(ownerA, item.id, job.id)) as { state: string }).state,
+          'done',
+        );
+        const result = await withOwner(ownerA, () => getWorkspace(item.id));
+        assert.equal(result.documents.length, 1);
+        const mobileView = mobileWorkspace(result);
+        assert.equal(mobileView.documents[0].pageCount, result.documents[0].pages.length);
+        assert.deepEqual(mobileView.documents[0].pages, []);
+        assert.ok(result.documents[0].pages.length, '序列化不能清掉服务器保存的原文');
+        assert.match(result.documents[0].pages.join(''), /通知甲/);
+        assert.equal((await withOwner(ownerB, () => getWorkspace(second.id))).documents.length, 0);
+        const webForm = new FormData();
+        webForm.set('url', 'http://127.0.0.1/private');
+        const bad = await withOwner(ownerB, () => createImport(ownerB, second.id, webForm));
+        await waitForImports();
+        const failed = (await readImports(ownerB, second.id, bad.id)) as {
+          state: string;
+          error: string;
+        };
+        assert.equal(failed.state, 'error');
+        assert.ok(!failed.error.includes('127.0.0.1'));
+        const stored = await readFile(path.join(directory, 'imports', bad.id), 'utf8');
+        assert.ok(!stored.includes('127.0.0.1'));
+        await readImports(ownerB, second.id, bad.id, true);
+        await waitForImports();
+        assert.equal(
+          ((await readImports(ownerB, second.id, bad.id)) as { state: string }).state,
+          'error',
+        );
+        await withOwner(ownerB, () => deleteWorkspace(second.id));
+        await assert.rejects(() => readImports(ownerB, second.id, bad.id));
+      },
+    );
+  } finally {
+    await waitForImports();
+    // 只移除本套件明确创建的账号和事项，不能影响专用库内其他测试的数据。
+    for (const owner of [ownerA, ownerB]) {
+      const owned = await withOwner(owner, () => listWorkspaces());
+      for (const item of owned) await withOwner(owner, () => deleteWorkspace(item.id));
+      await query('DELETE FROM sessions WHERE user_id=?', [owner]);
+      await query('DELETE FROM users WHERE id=?', [owner]);
+    }
+    await closeStore();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
