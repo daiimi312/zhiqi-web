@@ -61,29 +61,42 @@ export async function chatRequest(body: Record<string, unknown>, signal?: AbortS
   // 去除接口地址末尾斜杠，避免拼接路径时产生重复分隔符。
   const configuration = currentModel();
   // 同一次请求固定厂商、地址和 Key；供应商专有参数只加给对应服务。
-  const response = await modelFetch(
-    configuration,
-    modelRequestBody(configuration, body),
-    signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
-  ).catch((error) => {
-    // 用户取消优先退出，不能把主动停止转换成需要保存的兜底回答。
-    signal?.throwIfAborted();
-    throw serviceFailure(error) || error;
-  });
-  // 服务返回错误状态时终止，不把供应商错误正文直接传给浏览器。
-  if (!response.ok)
-    throw new ServiceRequestError(
-      response.status === 401 || response.status === 403 ? 'configuration' : 'unavailable',
-      response.status,
-    );
-  // 响应状态正常后交给完整读取或流式读取分支处理。
-  return response;
+  // 两次连接共用九十秒预算，重试不能延长整次请求的等待上限。
+  const deadline = AbortSignal.timeout(90000);
+  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response: Response;
+    try {
+      // 只重连尚未收到响应的请求；这里不会执行工具或写入任何事项。
+      response = await modelFetch(
+        configuration,
+        modelRequestBody(configuration, body),
+        requestSignal,
+      );
+    } catch (error) {
+      // 用户取消立即退出，不能通过重试继续使用已取消的请求。
+      signal?.throwIfAborted();
+      const failure = serviceFailure(error);
+      // 短暂断连只重试一次；超时、权限、参数和程序错误保留原有失败处理。
+      if (attempt === 0 && failure?.kind === 'connection' && !requestSignal.aborted) continue;
+      throw failure || error;
+    }
+    // 已有响应后不重试，避免重复付费请求或掩盖授权与服务状态错误。
+    if (!response.ok)
+      throw new ServiceRequestError(
+        response.status === 401 || response.status === 403 ? 'configuration' : 'unavailable',
+        response.status,
+      );
+    return response;
+  }
+  // 循环只可能返回响应或抛错；保留明确的类型兜底。
+  throw new ServiceRequestError('connection');
 }
 /**
  * 读取完整正文。空响应或输出被截断时增加一次输出预算重试，仍失败则抛出业务错误。
  */
 export async function completion(messages: unknown[], json = false, model = modelName()) {
-  // 最多请求两次，第二次只用于重试空内容或被截断的结果。
+  // 最多完整读取两次；空内容、截断或正文传输中断时才进入第二次。
   for (let attempt = 0; attempt < 2; attempt++) {
     // 按本次指定模型和消息发送请求，JSON 模式由调用方显式开启。
     const response = await chatRequest({
@@ -93,7 +106,16 @@ export async function completion(messages: unknown[], json = false, model = mode
       ...(json ? { response_format: { type: 'json_object' } } : {}),
     });
     // 解析供应商响应结构，后续只取第一条候选回答。
-    const body = await response.json();
+    let body;
+    try {
+      // 收到响应头后仍可能断流；正文读完之前不能把结果交给业务处理。
+      body = await response.json();
+    } catch (error) {
+      const failure = serviceFailure(error);
+      // 正文传输中断只重试一次；JSON格式错误仍交给原有的结构校验重试。
+      if (!attempt && failure?.kind === 'connection') continue;
+      throw failure || error;
+    }
     // 读取第一个候选，没有候选时由下面的内容检查兜底。
     const choice = body.choices?.[0];
     // 只读取公开正文，不使用推理或调试字段。

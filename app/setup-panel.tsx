@@ -80,7 +80,7 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
             maxLength={128}
             disabled={busy}
           />
-          <small>在服务器运行 npm run setup:token 获取。</small>
+          <small>部署密钥显示在首次启动完成的终端中，获取方式见部署手册。</small>
         </label>
         <label>
           用户名

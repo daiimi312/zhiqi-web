@@ -199,10 +199,14 @@ async function analyzeWithAI(
       failedBatches++;
       const serviceError = serviceFailure(result.reason);
       if (serviceError) failedServices.push(serviceError);
-      // 只记录错误类别，不输出通知原文、模型响应或配置凭据。
+      // 只记录固定故障类别和状态，不输出通知原文、模型响应或配置凭据。
       console.error(
         'Notice batch failed',
-        result.reason instanceof Error ? result.reason.name : 'Unknown',
+        serviceError
+          ? { kind: serviceError.kind, status: serviceError.status }
+          : result.reason instanceof Error
+            ? result.reason.name
+            : 'Unknown',
       );
       const batch = batches[offset + index];
       // 空位用于保留原页码；同一批中的页片段只回退其实际覆盖的内容。

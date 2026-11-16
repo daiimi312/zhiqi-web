@@ -129,7 +129,7 @@ export function eligibilityFingerprint(workspace: EligibilityWorkspace, profile:
   return createHash('sha256')
     .update(
       JSON.stringify([
-        'qualification-scope-v3',
+        'qualification-scope-v4',
         profile,
         workspace.analysisWarning || '',
         workspace.documents.map((doc) => [doc.id, doc.pages]),
@@ -140,6 +140,11 @@ export function eligibilityFingerprint(workspace: EligibilityWorkspace, profile:
 }
 // 比较时忽略排版空白和英文大小写，原文显示内容保持不变。
 const compact = (value: string) => value.replace(/\s/g, '').toLowerCase();
+/** 明确允许跨校只表示不限制同校，不能解释成必须跨校。 */
+function unrestrictedSchools(quote: string) {
+  // 只接受完整的简单许可句；附带地区、例外或其他限制时继续交给原来的核对逻辑。
+  return /^(?:允许|可(?:以)?|支持)跨校(?:组队|参赛|报名)?[。.!！]?$/.test(compact(quote));
+}
 /**
  * 检查用于比较的枚举值、人数和方向是否能从引文得到依据。
  * 原文存在不代表解释必然正确，无法验证的条件只能进入人工确认状态。
@@ -278,6 +283,16 @@ function evaluate(
           ? '是'
           : '否'
         : String(value);
+  // 引用已由调用方校验；纯许可条件不要求用户提供同校资料，也不采信模型给出的布尔方向。
+  if (key === 'sameSchool' && unrestrictedSchools(condition.quote))
+    return {
+      label: condition.label,
+      field: profileLabels.sameSchool,
+      actual,
+      expected: '同校或跨校均可',
+      status: 'match',
+      source,
+    };
   // 按比较方向生成要求文案，不把最低人数显示成最高人数。
   const expected =
     operator === 'min'
@@ -652,6 +667,8 @@ export function evaluateEligibility(
   for (const field of workspace.fields.filter(
     (item) => item.type === 'eligibility' && isEligibilityText(item.source.quote),
   )) {
+    // 服务不应把简单许可提取成限制；未生成比较项时，也不能补成遗漏的资格条件。
+    if (unrestrictedSchools(field.source.quote)) continue;
     // 独立的五年制专属条款不适用于已明确为其他具体学制的用户。
     if (
       /^五年制高职学生/.test(compact(field.source.quote)) &&
@@ -894,7 +911,7 @@ export async function checkEligibility(
         {
           role: 'system',
           content:
-            '只提取实际参赛限制，不把目录标题、表头、专业课程、教学目标或评委介绍列为资格。以学校为单位组队仅说明组织单位，不表示学校名称必须等于“学校”；不得跨校可比较sameSchool=true。五年制高职四至五年级只约束五年制学生，引用须保留“五年制”限定，不能套用到所有专科生；学制用programLength维度，值为三年制/四年制/五年制，未知学制不能推断。年级范围用one_of及大四、大五表达。获奖经历、区域范围和教师任职等缺少个人证明的条件保留review。',
+            '只提取实际参赛限制，不把目录标题、表头、专业课程、教学目标或评委介绍列为资格。以学校为单位组队仅说明组织单位，不表示学校名称必须等于“学校”；不得跨校可比较sameSchool=true。可跨校或允许跨校只是许可，同校与跨校均可，不得提取成sameSchool=false的必需条件。五年制高职四至五年级只约束五年制学生，引用须保留“五年制”限定，不能套用到所有专科生；学制用programLength维度，值为三年制/四年制/五年制，未知学制不能推断。年级范围用one_of及大四、大五表达。获奖经历、区域范围和教师任职等缺少个人证明的条件保留review。',
         },
       ],
       true,

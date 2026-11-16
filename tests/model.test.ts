@@ -3,12 +3,85 @@ import assert from 'node:assert/strict';
 import { modelProviders } from '../lib/model-options.ts';
 import { modelSchema, validModelUrl, modelFetch, verifyModel } from '../lib/model-settings.ts';
 import { withModel, currentModel, modelRequestBody } from '../lib/model-runtime.ts';
-import { chatRequest } from '../lib/llm.ts';
+import { chatRequest, completion } from '../lib/llm.ts';
 import dns from 'node:dns/promises';
 import https from 'node:https';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import type { IncomingMessage } from 'node:http';
+
+test('暂时断连只重连一次并共用超时预算，取消和已有错误响应不重试', async (t) => {
+  const value = {
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'synthetic',
+    apiKey: 'test-only-key',
+    visionModel: '',
+  };
+  let calls = 0;
+  let behavior = 'recover';
+  let controller = new AbortController();
+  const signals: AbortSignal[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    calls++;
+    signals.push(options.signal as AbortSignal);
+    if (behavior === 'status') return Response.json({}, { status: 401 });
+    if (behavior === 'cancel') controller.abort();
+    if (behavior === 'timeout') throw new DOMException('expired', 'TimeoutError');
+    if (behavior !== 'recover' || calls === 1)
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    return Response.json({ ok: true });
+  });
+  await withModel(value, async () => {
+    assert.deepEqual(await (await chatRequest({ messages: [] })).json(), { ok: true });
+    assert.equal(calls, 2);
+    assert.equal(signals[0], signals[1]);
+    for (const [mode, expected] of [
+      ['permanent', 2],
+      ['status', 1],
+      ['timeout', 1],
+      ['cancel', 1],
+    ] as const) {
+      behavior = mode;
+      calls = 0;
+      controller = new AbortController();
+      await assert.rejects(chatRequest({ messages: [] }, controller.signal));
+      assert.equal(calls, expected, mode);
+    }
+  });
+});
+
+test('响应头之后的正文断流只补读一次，不把半份结果传给业务', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    if (calls === 1)
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"choices":['));
+            controller.error(new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } }));
+          },
+        }),
+      );
+    return Response.json({
+      choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
+    });
+  });
+  await withModel(
+    {
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'synthetic',
+      apiKey: 'test-only-key',
+      visionModel: '',
+    },
+    async () => {
+      assert.equal(await completion([{ role: 'user', content: 'synthetic' }], true), '{"ok":true}');
+      assert.equal(calls, 2);
+    },
+  );
+});
 
 test('providers isolate private parameters and keep credentials scoped across concurrent requests', async (t) => {
   const seen: { host: string; authorization: string; body: Record<string, unknown> }[] = [];

@@ -59,6 +59,66 @@ const core = [
 const run = (conditions = core, person = profile) =>
   evaluateEligibility({ groups: [{ label: '本科组', conditions }] }, workspace, person);
 
+test('允许跨校不等于必须跨校，明确的同校限制和附带条件仍须核对', () => {
+  for (const quote of ['可跨校组队', '允许跨校参赛。', '可以跨校报名']) {
+    const notice = { documents: [{ ...document, pages: [quote] }], fields: [] };
+    for (const sameSchool of [null, true, false]) {
+      const result = evaluateEligibility(
+        { groups: [{ label: '资格要求', conditions: [condition('sameSchool', [false], quote)] }] },
+        notice,
+        { ...emptyProfile(), sameSchool },
+      );
+      assert.equal(result.status, 'match');
+      assert.equal(result.groups[0].checks[0].expected, '同校或跨校均可');
+    }
+  }
+  for (const quote of ['不得跨校组队', '不可跨校组队', '必须来自同一所学校']) {
+    const result = evaluateEligibility(
+      { groups: [{ label: '资格要求', conditions: [condition('sameSchool', [true], quote)] }] },
+      { documents: [{ ...document, pages: [quote] }], fields: [] },
+      { ...emptyProfile(), sameSchool: false },
+    );
+    assert.equal(result.status, 'mismatch');
+  }
+  const permission = '可跨校组队';
+  const withoutRestriction = evaluateEligibility(
+    { groups: [{ label: '资格要求', conditions: core }] },
+    {
+      documents: [{ ...document, pages: [document.pages[0] + permission] }],
+      fields: [
+        ...fields,
+        { ...fields[0], value: permission, source: { ...fields[0].source, quote: permission } },
+      ],
+    },
+    profile,
+  );
+  assert.equal(withoutRestriction.status, 'match');
+  const quote = '允许跨校组队，但仅限省内学校';
+  const conditional = evaluateEligibility(
+    {
+      groups: [
+        { label: '资格要求', conditions: [condition('sameSchool', [false], quote, 'review')] },
+      ],
+    },
+    { documents: [{ ...document, pages: [quote] }], fields: [] },
+    emptyProfile(),
+  );
+  assert.equal(conditional.status, 'review');
+  assert.throws(
+    () =>
+      evaluateEligibility(
+        {
+          groups: [
+            { label: '资格要求', conditions: [condition('sameSchool', [false], '可跨校组队')] },
+          ],
+        },
+        workspace,
+        emptyProfile(),
+      ),
+    /原文/,
+  );
+});
+
 test('资格核对区分全部符合、条件不符与缺少信息，不把空值补成默认条件', () => {
   assert.equal(run().status, 'match');
   assert.equal(run(core, { ...profile, education: '专科' }).status, 'mismatch');
