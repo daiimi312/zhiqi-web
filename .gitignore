@@ -13,3 +13,5 @@ miniprogram/project.private.config.json
 # 证书和签发账户私钥只保存在部署维护目录，禁止误提交。
 **/privkey.pem
 **/account.pem
+# PDF渲染检查的临时图片不属于交付源码。
+/tmp/pdfs/
