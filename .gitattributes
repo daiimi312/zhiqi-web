@@ -1,0 +1,3 @@
+# 报告按二进制保存，避免Git把字体、图片和PDF对象当成文本检查。
+*.pdf binary
+*.png binary
