@@ -9,7 +9,7 @@ mode="${1:-start}"
 project_name="${ZHIQI_DEPLOY_PROJECT:-zhiqi}"
 
 fail() { printf '\n%s\n' "$1" >&2; exit 1; }
-trap 'printf "\n操作在第 %s 行停止。请查看上一条错误，并对照上一级目录的部署.md排查。\n" "$LINENO" >&2' ERR
+trap 'printf "\n操作在第 %s 行停止。请查看上一条错误，并对照交付文件夹中的部署.md排查。\n" "$LINENO" >&2' ERR
 
 # 参数只选择固定操作，项目名只允许Compose支持的字符，不执行传入的任意命令。
 case "$mode" in start|status|stop|key) ;; *) fail '用法：bash 一键部署.sh [start|status|stop|key]' ;; esac
