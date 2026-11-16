@@ -1,0 +1,34 @@
+# 在现有 nginx.conf 的 http 块中 include 此文件；替换为自己的域名后再启用。
+server {
+    # 服务器内网使用标准 TLS 端口，路由器可以将其他公网端口转发到这里。
+    listen 443 ssl;
+    # 根据自己部署的域名匹配站点，不填写协议、端口或路径。
+    server_name notice.example.com;
+    # 完整证书链和私钥必须来自同一个已验证的签发版本。
+    ssl_certificate /etc/pki/tls/zhiqi/current/fullchain.pem;
+    ssl_certificate_key /etc/pki/tls/zhiqi/current/privkey.pem;
+    # 只接受受支持的 TLS 协议版本。
+    ssl_protocols TLSv1.2 TLSv1.3;
+    # 缓存握手会话，减少重复访问时的握手开销。
+    ssl_session_cache shared:ZhiqiTLS:10m;
+    ssl_session_timeout 1d;
+    # 避免长期复用服务器会话票据密钥。
+    ssl_session_tickets off;
+    location / {
+        # 网站和小程序继续使用同一个后端与数据库。
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        # 保留公网域名和端口，供应用校验请求来源。
+        proxy_set_header Host $http_host;
+        # 来源地址由入口覆盖，不信任客户端自行传入的真实地址头。
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        # 明确传递 HTTPS 协议，供应用设置安全会话 Cookie。
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # 长文档整理和流式回答保留足够的读取、发送时间。
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        # 直接转发流式内容，不在代理处积攒响应。
+        proxy_buffering off;
+    }
+}

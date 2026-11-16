@@ -132,6 +132,43 @@ test('mobile and browser share accounts while tokens, password changes and data 
       assert.equal((await call(['settings', 'model'], {})).status, 404);
     });
     await t.test(
+      'proxy HTTPS origins retain the public port and reject foreign origins',
+      async () => {
+        // 模拟反向代理后的内部请求 URL，不能把本机地址误当成用户访问的公开地址。
+        const echo = mobileGateway(async () => Response.json({ ok: true }));
+        const proxyCall = (origin: string, extra: Record<string, string> = {}) =>
+          echo(
+            new Request('http://127.0.0.1:3000/api/mobile/status', {
+              headers: {
+                Host: 'site.example:5675',
+                'X-Forwarded-Proto': 'https',
+                Origin: origin,
+                ...extra,
+              },
+            }),
+            { params: Promise.resolve({ parts: ['status'] }) },
+          );
+        assert.equal((await proxyCall('https://site.example:5675')).status, 200);
+        for (const origin of [
+          'https://site.example',
+          'http://site.example:5675',
+          'https://other.example:5675',
+        ])
+          assert.equal((await proxyCall(origin)).status, 403);
+        // 即使附带其他转发域名，也不能让跨站来源被当作本站。
+        assert.equal(
+          (await proxyCall('https://other.example', { 'X-Forwarded-Host': 'other.example' }))
+            .status,
+          403,
+        );
+        assert.equal(
+          (await proxyCall('https://site.example:5675', { 'X-Forwarded-Proto': 'https,http' }))
+            .status,
+          403,
+        );
+      },
+    );
+    await t.test(
       'native POST override updates through PATCH without exposing cookie credentials',
       async () => {
         const echo = mobileGateway(async (request) =>

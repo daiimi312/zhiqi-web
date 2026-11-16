@@ -26,7 +26,23 @@ export function mobileGateway(handler: Handler): Handler {
     if (!allowed) return error('接口不存在', 404);
     // 原生客户端没有网页 Origin；网页跨站请求仍必须拒绝，不能借适配层绕过来源检查。
     const origin = request.headers.get('origin');
-    if (origin && origin !== new URL(request.url).origin) return error('请求来源不匹配', 403);
+    if (origin) {
+      // Next.js 在反向代理后可能保留本机 URL，外部域名和端口以实际 Host 为准。
+      const url = new URL(request.url);
+      const host = request.headers.get('host') || url.host;
+      // 入口 Nginx 必须覆盖此头，避免客户端自行声明入口协议。
+      const protocol = request.headers.get('x-forwarded-proto') || url.protocol.slice(0, -1);
+      if (protocol !== 'http' && protocol !== 'https') return error('请求来源不匹配', 403);
+      let expected;
+      try {
+        // 保留非标准 HTTPS 端口，既接受同站请求，也拒绝其他端口和协议的来源。
+        expected = new URL(`${protocol}://${host}`).origin;
+      } catch {
+        return error('请求来源不匹配', 403);
+      }
+      // 不使用客户端提供的 X-Forwarded-Host 覆盖实际 Host。
+      if (origin !== expected) return error('请求来源不匹配', 403);
+    }
     const headers = new Headers(request.headers);
     // 不接受浏览器自动附带的 Cookie，防止静默借用已登录的网页账号。
     headers.delete('cookie');
