@@ -212,7 +212,10 @@ test('mobile and browser share accounts while tokens, password changes and data 
         assert.ok(!failed.error.includes('127.0.0.1'));
         const stored = await readFile(path.join(directory, 'imports', bad.id), 'utf8');
         assert.ok(!stored.includes('127.0.0.1'));
-        await readImports(ownerB, second.id, bad.id, true);
+        await Promise.all([
+          readImports(ownerB, second.id, bad.id, true),
+          readImports(ownerB, second.id, bad.id, true),
+        ]);
         await waitForImports();
         assert.equal(
           ((await readImports(ownerB, second.id, bad.id)) as { state: string }).state,

@@ -163,23 +163,19 @@ export async function readImports(owner: string, workspace: string, id?: string,
     ) {
       row.state = 'error';
       row.error = '整理已中断，请重试。';
-      await query('UPDATE import_jobs SET state=?,error=? WHERE id=? AND owner_id=?', [
-        row.state,
-        row.error,
-        row.id,
-        owner,
-      ]);
+      await query(
+        "UPDATE import_jobs SET state=?,error=? WHERE id=? AND owner_id=? AND state='running'",
+        [row.state, row.error, row.id, owner],
+      );
     }
     if (retry && row.state === 'error') {
       row.state = 'queued';
       row.error = '';
-      await query('UPDATE import_jobs SET state=?,error=?,updated_at=? WHERE id=? AND owner_id=?', [
-        'queued',
-        '',
-        Date.now(),
-        row.id,
-        owner,
-      ]);
+      // 并发重试只能将失败状态排队，不能覆盖另一个请求刚完成的结果。
+      await query(
+        "UPDATE import_jobs SET state=?,error=?,updated_at=? WHERE id=? AND owner_id=? AND state='error'",
+        ['queued', '', Date.now(), row.id, owner],
+      );
     }
     if (row.state === 'queued') startImport(owner, workspace, row.id);
   }
