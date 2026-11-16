@@ -15,3 +15,7 @@ miniprogram/project.private.config.json
 **/account.pem
 # PDF渲染检查的临时图片不属于交付源码。
 /tmp/pdfs/
+
+# 桌面文件元数据与部署时生成的私密环境不提交。
+.DS_Store
+.env.docker

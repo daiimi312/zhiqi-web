@@ -16,9 +16,7 @@
     "format": "prettier --write app lib scripts tests deploy next.config.ts package.json",
     "format:check": "prettier --check app lib scripts tests deploy next.config.ts package.json",
     "deploy": "node scripts/deploy.mjs",
-    "deploy:status": "node scripts/deploy.mjs --status",
-    "miniprogram:check": "npm --prefix miniprogram run check",
-    "miniprogram:connect": "npm --prefix miniprogram run connect"
+    "deploy:status": "node scripts/deploy.mjs --status"
   },
   "dependencies": {
     "cheerio": "^1.2.0",
