@@ -17,6 +17,7 @@ import { handleModelSettings } from '@/lib/model-admin';
 import { savedModel } from '@/lib/model-config-store';
 import { withModel } from '@/lib/model-runtime';
 import { ModelConfigurationError } from '@/lib/model-settings';
+import { privacyInfo } from '@/lib/privacy';
 import {
   withOwner,
   dataDir,
@@ -78,6 +79,11 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       const origin = request.headers.get('origin');
       if (origin && new URL(origin).host !== request.headers.get('host'))
         return json({ error: '请求来源不匹配' }, 403);
+    }
+    // 注册或登录前也能了解数据处理方式；该接口不提供任何用户资料或配置秘密。
+    if (resource === 'privacy' && parts.length === 1) {
+      if (method !== 'GET') return json({ error: '请求方法不支持' }, 405);
+      return json(privacyInfo(await savedModel()));
     }
     // 状态接口只提供登录状态与邮箱渠道，不公开服务密钥和模型参数。
     if (resource === 'status' && method === 'GET') {

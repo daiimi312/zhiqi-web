@@ -20,6 +20,7 @@ export function mobileGateway(handler: Handler): Handler {
       resource === 'workspaces' ||
       (resource === 'profile' && parts.length === 1) ||
       (resource === 'status' && parts.length === 1) ||
+      (resource === 'privacy' && parts.length === 1 && request.method === 'GET') ||
       (resource === 'auth' && parts.length === 2 && authActions.has(action));
     const error = (message: string, status: number) =>
       Response.json({ error: message }, { status, headers: { 'Cache-Control': 'no-store' } });
