@@ -5284,20 +5284,53 @@ html[data-platform='apple'] .alert {
   min-width: 0;
   gap: 12px;
 }
-.asr-settings,
-.voice-notes > .voice-form,
-.voice-note-card {
+.asr-settings {
+  display: block;
+  margin: 20px 0;
+  padding: 18px;
   border: 1px solid var(--line, #dce3ee);
   border-radius: 14px;
-  background: var(--surface, #fff);
-  padding: 16px;
-}
-.asr-settings {
-  margin: 12px 0;
+  background: transparent;
 }
 .asr-settings legend {
-  padding-inline: 6px;
-  font-weight: 650;
+  padding: 0 8px;
+  font-weight: 600;
+}
+.asr-settings .asr-lead {
+  margin: 0 0 14px;
+  color: var(--muted, #52627a);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.asr-settings label {
+  margin-bottom: 14px;
+}
+.asr-settings label > small {
+  display: block;
+  margin-top: 7px;
+  color: var(--muted, #52627a);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+.asr-settings select {
+  width: 100%;
+  min-width: 0;
+  margin-top: 7px;
+  padding: 11px 13px;
+  border: 1px solid var(--line, #dce3ee);
+  border-radius: 10px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+.asr-settings .asr-actions {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 2px;
+}
+.asr-settings .asr-actions .button {
+  width: auto;
 }
 .asr-settings p,
 .voice-note-card :is(h4, p),
@@ -5313,6 +5346,13 @@ html[data-platform='apple'] .alert {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+}
+.voice-notes > .voice-form,
+.voice-note-card {
+  border: 1px solid var(--line, #dce3ee);
+  border-radius: 14px;
+  background: var(--surface, #fff);
+  padding: 16px;
 }
 .voice-form label {
   display: grid;
@@ -5359,11 +5399,11 @@ html[data-platform='apple'] .alert {
   border-radius: 10px;
   padding: 10px 12px;
 }
-html[data-platform='apple'] :is(.asr-settings, .voice-notes > .voice-form, .voice-note-card) {
+html[data-platform='apple'] :is(.voice-notes > .voice-form, .voice-note-card) {
   background: var(--surface, rgb(255 255 255 / 0.8));
 }
 @media (prefers-reduced-transparency: reduce) {
-  html[data-platform='apple'] :is(.asr-settings, .voice-notes > .voice-form, .voice-note-card) {
+  html[data-platform='apple'] :is(.voice-notes > .voice-form, .voice-note-card) {
     background: #fff;
   }
 }

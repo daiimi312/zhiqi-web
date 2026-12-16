@@ -36,8 +36,12 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
         if (!response.ok) throw new Error(result.error || '读取配置失败');
         if (controller.signal.aborted) return;
         setSaved(result);
-        const { hasApiKey: _hasApiKey, ...visible } = result as ModelSettingsView;
-        setForm({ ...visible, apiKey: '' });
+        const {
+          hasApiKey: _hasApiKey,
+          hasAsrApiKey: _hasAsrApiKey,
+          ...visible
+        } = result as ModelSettingsView;
+        setForm({ ...visible, apiKey: '', asrApiKey: '' });
       })
       .catch((reason) => {
         if (!controller.signal.aborted)
@@ -79,8 +83,9 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
   const protocol = form.asrProtocol ?? defaultAsrProtocol;
   const keepAsrKey = Boolean(
     saved?.hasAsrApiKey &&
-    saved.asrProtocol === protocol &&
-    saved.asrBaseUrl === form.asrBaseUrl?.trim().replace(/\/+$/, ''),
+    (saved.asrProtocol ?? defaultAsrProtocol) === protocol &&
+    (saved.asrBaseUrl ?? '').replace(/\/+$/, '') ===
+      (form.asrBaseUrl ?? '').trim().replace(/\/+$/, ''),
   );
   const asrEnabled = Boolean(form.asrBaseUrl?.trim() || form.asrModel?.trim() || form.asrApiKey);
   const preset = asrPresets.find(
@@ -142,9 +147,9 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
               disabled={busy || !saved}
               keepKey={keepKey}
             />
-            <fieldset className="asr-settings" disabled={busy || !saved}>
+            <fieldset className="model-fields asr-settings" disabled={busy || !saved}>
               <legend>语音转写（ASR）</legend>
-              <p>可选。未配置时只影响录音速记转写。</p>
+              <p className="asr-lead">可选。未配置时只影响录音速记转写，不影响通知整理与问答。</p>
               <label>
                 预设
                 <select
@@ -167,6 +172,9 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
                     </option>
                   ))}
                 </select>
+                <small>
+                  选择预设会自动带入协议、基础地址和模型，仍需填写该服务对应的 API Key。
+                </small>
               </label>
               <label>
                 接口协议
@@ -188,21 +196,26 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
                 <input
                   type="url"
                   autoComplete="off"
+                  spellCheck={false}
+                  placeholder="https://服务商域名/v1"
                   value={form.asrBaseUrl ?? ''}
                   required={asrEnabled}
                   onChange={(event) => updateAsr({ asrBaseUrl: event.target.value, asrApiKey: '' })}
                 />
+                <small>
+                  填到 API 前缀，省略 /audio/transcriptions、/chat/completions 或 /services/…。
+                  QwenCloud 请使用控制台提供的地域或工作空间地址。
+                </small>
               </label>
-              <p>
-                填到 API 前缀，省略 /audio/transcriptions、/chat/completions 或
-                /services/…。QwenCloud 请使用控制台提供的地域或工作空间地址。
-              </p>
               <label>
                 语音转写模型
                 <input
                   value={form.asrModel ?? ''}
                   maxLength={200}
                   required={asrEnabled}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="qwen3-asr-flash / whisper-1 / FunAudioLLM/SenseVoiceSmall"
                   onChange={(event) => updateAsr({ asrModel: event.target.value })}
                 />
               </label>
@@ -217,19 +230,21 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
                   value={form.asrApiKey ?? ''}
                   onChange={(event) => updateAsr({ asrApiKey: event.target.value })}
                 />
+                <small>
+                  单份录音上限 {asrUploadLimits[protocol] / 1024 / 1024}{' '}
+                  MiB。更换地址或协议需要重新填写 Key。
+                </small>
               </label>
-              <p>
-                单份录音上限 {asrUploadLimits[protocol] / 1024 / 1024}{' '}
-                MiB。更换地址或协议需要重新填写 Key。
-              </p>
-              <button
-                type="button"
-                className="button secondary small"
-                disabled={!asrEnabled}
-                onClick={() => updateAsr({ asrBaseUrl: '', asrModel: '', asrApiKey: '' })}
-              >
-                清空语音转写设置
-              </button>
+              <div className="asr-actions">
+                <button
+                  type="button"
+                  className="button secondary small"
+                  disabled={!asrEnabled}
+                  onClick={() => updateAsr({ asrBaseUrl: '', asrModel: '', asrApiKey: '' })}
+                >
+                  清空语音转写设置
+                </button>
+              </div>
             </fieldset>
             <label>
               当前账号密码
