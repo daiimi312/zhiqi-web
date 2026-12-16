@@ -361,6 +361,10 @@ export default function TeacherPublishPanel({
 
   async function handlePublish(event: React.FormEvent) {
     event.preventDefault();
+    if (previewWorkspace?.documents.some((document) => document.sourceKind === 'meeting-note')) {
+      onError('请选择只含官方通知的源稿，会议速记仅用于补充事项要求。');
+      return;
+    }
     if (!selectedCompetitionId) {
       onError('请先选择目标比赛（或先在「比赛与队伍管理」创建比赛）。');
       return;

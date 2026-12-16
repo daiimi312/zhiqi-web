@@ -48,6 +48,7 @@ export type NoticeDocument = {
   createdAt: string;
   // 记录实际使用的文字、OCR、图片或网页导入方式。
   mode: 'text' | 'ocr' | 'vision' | 'web';
+  sourceKind?: 'meeting-note';
   // 仅网页来源保存公开来源链接。
   url?: string;
   // 网页快照的实际抓取时间，原网页之后可能已经变更。

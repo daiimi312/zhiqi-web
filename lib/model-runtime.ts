@@ -1,7 +1,7 @@
 // 请求上下文固定本次使用的配置，避免并发切换服务时把旧 Key 发给新厂商。
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ModelForm } from './model-options.ts';
-import { modelProviders } from './model-options.ts';
+import { asrProtocols, defaultAsrProtocol, modelProviders } from './model-options.ts';
 
 const configuration = new AsyncLocalStorage<ModelForm>();
 // 兼容已有站点的环境配置；新站初始化仍必须在表单中提交自己的完整配置。
@@ -23,9 +23,21 @@ export function environmentModel(): ModelForm {
     model: process.env.AI_MODEL || 'deepseek-flash',
     apiKey: process.env.AI_API_KEY || '',
     visionModel: process.env.AI_VISION_MODEL || '',
+    ...environmentAsr(),
   };
 }
 // 纯业务模块无需自行读取数据库，测试与维护命令也能显式传入独立配置。
+export function environmentAsr() {
+  const asrBaseUrl = (process.env.ASR_BASE_URL || '').trim().replace(/\/+$/, '');
+  const asrModel = (process.env.ASR_MODEL || '').trim();
+  const asrApiKey = (process.env.ASR_API_KEY || '').trim();
+  const protocol = process.env.ASR_PROTOCOL?.trim() || defaultAsrProtocol;
+  const asrProtocol = asrProtocols.find((value) => value === protocol);
+  return asrBaseUrl && asrModel && asrApiKey && asrProtocol
+    ? { asrBaseUrl, asrModel, asrApiKey, asrProtocol }
+    : {};
+}
+
 export const currentModel = () => configuration.getStore() || environmentModel();
 export const modelConfigured = () => Boolean(currentModel().apiKey);
 export const withModel = <T>(value: ModelForm, fn: () => T) => configuration.run(value, fn);

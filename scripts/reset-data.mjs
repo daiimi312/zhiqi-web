@@ -65,6 +65,7 @@ const tables = [
   'classes',
   'audit_events',
   'import_jobs',
+  'voice_notes',
   'user_chunks',
   'user_workspaces',
   'user_profiles',

@@ -4,7 +4,21 @@
 import { useEffect, useState } from 'react';
 import { Cpu, X, LoaderCircle } from 'lucide-react';
 import ModelFields from './model-fields';
-import { emptyModelForm, type ModelForm, type ModelSettingsView } from '@/lib/model-options';
+import {
+  asrPresets,
+  asrUploadLimits,
+  defaultAsrProtocol,
+  emptyModelForm,
+  type AsrProtocol,
+  type ModelForm,
+  type ModelSettingsView,
+} from '@/lib/model-options';
+
+const protocolLabels = {
+  'openai-transcriptions': 'OpenAI 音频转写（multipart）',
+  'qwen-chat': 'Qwen3-ASR-Flash（OpenAI 兼容）',
+  'dashscope-native': 'Qwen3-ASR-Flash（DashScope 原生）',
+} satisfies Record<AsrProtocol, string>;
 
 export default function ModelSettingsDialog({ onClose }: { onClose: () => void }) {
   const [form, setForm] = useState<ModelForm>(emptyModelForm);
@@ -48,7 +62,7 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || '保存失败');
       setSaved(result.settings);
-      setForm((value) => ({ ...value, apiKey: '' }));
+      setForm((value) => ({ ...value, apiKey: '', asrApiKey: '' }));
       setCurrentPassword('');
       setMessage('已验证并保存');
     } catch (reason) {
@@ -62,6 +76,25 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
     saved.provider === form.provider &&
     saved.baseUrl.replace(/\/+$/, '') === form.baseUrl.replace(/\/+$/, ''),
   );
+  const protocol = form.asrProtocol ?? defaultAsrProtocol;
+  const keepAsrKey = Boolean(
+    saved?.hasAsrApiKey &&
+    saved.asrProtocol === protocol &&
+    saved.asrBaseUrl === form.asrBaseUrl?.trim().replace(/\/+$/, ''),
+  );
+  const asrEnabled = Boolean(form.asrBaseUrl?.trim() || form.asrModel?.trim() || form.asrApiKey);
+  const preset = asrPresets.find(
+    (entry) =>
+      entry.baseUrl &&
+      entry.protocol === protocol &&
+      entry.baseUrl === form.asrBaseUrl &&
+      entry.model === form.asrModel,
+  );
+  function updateAsr(values: Partial<ModelForm>) {
+    setForm((previous) => ({ ...previous, ...values }));
+    setError('');
+    setMessage('');
+  }
   return (
     <div
       className="modal-backdrop"
@@ -109,6 +142,95 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
               disabled={busy || !saved}
               keepKey={keepKey}
             />
+            <fieldset className="asr-settings" disabled={busy || !saved}>
+              <legend>语音转写（ASR）</legend>
+              <p>可选。未配置时只影响录音速记转写。</p>
+              <label>
+                预设
+                <select
+                  value={preset?.id ?? ''}
+                  onChange={(event) => {
+                    const entry = asrPresets.find((option) => option.id === event.target.value);
+                    if (entry)
+                      updateAsr({
+                        asrProtocol: entry.protocol,
+                        asrBaseUrl: entry.baseUrl,
+                        asrModel: entry.model,
+                        asrApiKey: '',
+                      });
+                  }}
+                >
+                  <option value="">选择服务或手动填写</option>
+                  {asrPresets.map((entry) => (
+                    <option key={entry.id} value={entry.id}>
+                      {entry.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                接口协议
+                <select
+                  value={protocol}
+                  onChange={(event) =>
+                    updateAsr({ asrProtocol: event.target.value as AsrProtocol, asrApiKey: '' })
+                  }
+                >
+                  {Object.entries(protocolLabels).map(([id, label]) => (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                语音转写基础地址
+                <input
+                  type="url"
+                  autoComplete="off"
+                  value={form.asrBaseUrl ?? ''}
+                  required={asrEnabled}
+                  onChange={(event) => updateAsr({ asrBaseUrl: event.target.value, asrApiKey: '' })}
+                />
+              </label>
+              <p>
+                填到 API 前缀，省略 /audio/transcriptions、/chat/completions 或
+                /services/…。QwenCloud 请使用控制台提供的地域或工作空间地址。
+              </p>
+              <label>
+                语音转写模型
+                <input
+                  value={form.asrModel ?? ''}
+                  maxLength={200}
+                  required={asrEnabled}
+                  onChange={(event) => updateAsr({ asrModel: event.target.value })}
+                />
+              </label>
+              <label>
+                语音转写 API Key
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  maxLength={4096}
+                  required={asrEnabled && !keepAsrKey}
+                  placeholder={keepAsrKey ? '已配置，留空保留原值' : '填写当前地址和协议对应的 Key'}
+                  value={form.asrApiKey ?? ''}
+                  onChange={(event) => updateAsr({ asrApiKey: event.target.value })}
+                />
+              </label>
+              <p>
+                单份录音上限 {asrUploadLimits[protocol] / 1024 / 1024}{' '}
+                MiB。更换地址或协议需要重新填写 Key。
+              </p>
+              <button
+                type="button"
+                className="button secondary small"
+                disabled={!asrEnabled}
+                onClick={() => updateAsr({ asrBaseUrl: '', asrModel: '', asrApiKey: '' })}
+              >
+                清空语音转写设置
+              </button>
+            </fieldset>
             <label>
               当前账号密码
               <input

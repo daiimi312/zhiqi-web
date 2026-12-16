@@ -1,5 +1,19 @@
 import type { Source, Status, Task, Workspace } from '@/lib/types';
 
+export type VoiceNote = {
+  id: string;
+  title: string;
+  status: 'pending' | 'transcribing' | 'ready' | 'failed';
+  error: string | null;
+  transcript: string | null;
+  durationMs: number | null;
+  mime: string;
+  size: number;
+  createdAt: string;
+  updatedAt: string;
+  appliedDocumentId: string | null;
+};
+
 /** 来源核验四态结论：incomplete 绝不降级为 official。 */
 export type VerificationVerdict = 'official' | 'unverified' | 'risk' | 'incomplete';
 

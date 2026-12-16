@@ -37,6 +37,7 @@ import {
   Link2,
   LogOut,
   KeyRound,
+  Mic,
 } from 'lucide-react';
 import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
 import { conflictingDates, dateDisplayLabel } from '@/lib/notice-rules';
@@ -56,6 +57,7 @@ import VerificationBanner from './verification-banner';
 import MaterialsPanel from './materials-panel';
 import PacksPanel from './packs-panel';
 import MembersPanel from './members-panel';
+import VoiceNotesPanel from './voice-notes-panel';
 import JoinDialog from './join-dialog';
 import type {
   MaterialsSummary,
@@ -151,7 +153,8 @@ const ChatPanel = dynamic(() => import('./chat-panel'), {
 });
 
 // 七个标签分别对应要求、清单、材料与缺口、材料包、原文、团队成员和问答。
-type Tab = 'overview' | 'tasks' | 'materials' | 'packs' | 'documents' | 'members' | 'chat';
+type Tab =
+  'overview' | 'tasks' | 'materials' | 'packs' | 'documents' | 'voice' | 'members' | 'chat';
 // 标签 ID 与显示名称集中维护，内容区域按同一 ID 切换。
 const tabs: { id: Tab; name: string }[] = [
   { id: 'overview', name: '要求总览' },
@@ -159,6 +162,7 @@ const tabs: { id: Tab; name: string }[] = [
   { id: 'materials', name: '材料与缺口' },
   { id: 'packs', name: '材料包' },
   { id: 'documents', name: '通知原文' },
+  { id: 'voice', name: '录音速记' },
   { id: 'members', name: '团队成员' },
   { id: 'chat', name: '问知期' },
 ];
@@ -169,6 +173,7 @@ const navigationLabels: Record<Tab, string> = {
   materials: '材料与缺口',
   packs: '材料包',
   documents: '通知资料',
+  voice: '录音速记',
   members: '团队成员',
   chat: '通知问答',
 };
@@ -234,6 +239,14 @@ const navigationMeta: Record<
     primaryAction: 'upload-url',
     secondaryLabel: '上传本地文件',
     secondaryAction: 'upload-file',
+  },
+  voice: {
+    heading: '录音速记',
+    subtitle: '在事项内记录会议口述要求。',
+    emptyTitle: '请选择一个事项',
+    emptyDesc: '在事项内上传录音并把会议速记补进要求。',
+    primaryLabel: '导入通知创建事项',
+    primaryAction: 'upload-file',
   },
   members: {
     heading: '团队成员',
@@ -876,7 +889,10 @@ function WorkspaceHome({
     return (
       <button className="source-link" onClick={() => showSource(value)}>
         <FileText size={12} />
-        原文 · 第 {value.page} 页<ArrowUpRight size={12} />
+        {docs.some((doc) => doc.id === value.documentId && doc.sourceKind === 'meeting-note')
+          ? '会议速记（补充来源）'
+          : '原文'}{' '}
+        · 第 {value.page} 页<ArrowUpRight size={12} />
       </button>
     );
   }
@@ -989,6 +1005,17 @@ function WorkspaceHome({
             <FolderOpen size={17} />
             {navigationLabels.documents}
             {tab === 'documents' && <span className="nav-dot" />}
+          </button>
+          <button
+            className={tab === 'voice' ? 'nav-item active' : 'nav-item'}
+            onClick={() => {
+              setTab('voice');
+              setMobileNav(false);
+            }}
+          >
+            <Mic size={18} />
+            录音速记
+            {tab === 'voice' && <span className="nav-dot" />}
           </button>
           <button
             className={tab === 'members' ? 'nav-item active' : 'nav-item'}
@@ -1370,7 +1397,7 @@ function WorkspaceHome({
                     <div>
                       <div className="notice-meta">
                         <span className="pill">{current.category}</span>
-                        <span>{current.documents.length} 份关联通知</span>
+                        <span>{current.documents.length} 份来源资料</span>
                         {(current.teamId || current.sharedWithTeam) && (
                           <span className="pill-soft team-shared-pill">
                             <Users size={11} />
@@ -1827,6 +1854,14 @@ function WorkspaceHome({
                   )}
 
                   {/* 原文列表支持回看和重新整理，重试不覆盖人工已确认要求。 */}
+                  {tab === 'voice' && status.user && (
+                    <VoiceNotesPanel
+                      key={`${status.user.id}:${current.id}:${canManagePlan}`}
+                      workspaceId={current.id}
+                      canManage={canManagePlan}
+                      onApplied={update}
+                    />
+                  )}
                   {tab === 'documents' && (
                     <div className="panel-body">
                       <div className="task-toolbar">
@@ -1869,15 +1904,17 @@ function WorkspaceHome({
                                     <span>{doc.pages.length} 页</span>
                                     <span aria-hidden="true">·</span>
                                     <span>
-                                      {doc.mode === 'web'
-                                        ? doc.retrieval === 'browser'
-                                          ? '浏览器网页快照'
-                                          : '网页正文快照'
-                                        : doc.mode === 'ocr'
-                                          ? '文字识别'
-                                          : doc.mode === 'vision'
-                                            ? '图片识别'
-                                            : '文字提取'}
+                                      {doc.sourceKind === 'meeting-note'
+                                        ? '会议速记（补充来源）'
+                                        : doc.mode === 'web'
+                                          ? doc.retrieval === 'browser'
+                                            ? '浏览器网页快照'
+                                            : '网页正文快照'
+                                          : doc.mode === 'ocr'
+                                            ? '文字识别'
+                                            : doc.mode === 'vision'
+                                              ? '图片识别'
+                                              : '文字提取'}
                                     </span>
                                   </p>
                                 </div>
@@ -1894,7 +1931,7 @@ function WorkspaceHome({
                                     })
                                   }
                                 >
-                                  打开原文
+                                  {doc.sourceKind === 'meeting-note' ? '查看速记' : '打开原文'}
                                   <ArrowUpRight size={13} />
                                 </button>
                                 {isOwner && (
@@ -2340,6 +2377,7 @@ function WorkspaceHome({
             <div className="source-file">
               <FileText size={19} />
               <strong>{sourceDoc.name}</strong>
+              {sourceDoc.sourceKind === 'meeting-note' && <small>会议速记（补充来源）</small>}
             </div>
             {sourceDoc.url && (
               <div className="web-source">

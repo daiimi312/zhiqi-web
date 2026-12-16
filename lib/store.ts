@@ -14,7 +14,7 @@ const globals = globalThis as unknown as {
   zhiqiLocal?: DatabaseSync;
   zhiqiReady?: { version: number; promise: Promise<void> };
 };
-const schemaVersion = 5;
+const schemaVersion = 6;
 // 为当前异步事务保存专用 MySQL 连接，不与并发请求共用事务状态。
 const connection = new AsyncLocalStorage<PoolConnection>();
 // 为当前异步请求保存已登录用户 ID，后续资料查询都从这里取归属。
@@ -108,6 +108,7 @@ async function init() {
     'CREATE TABLE IF NOT EXISTS user_profiles (owner_id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL)',
     // 移动端后台导入任务只记录归属与进度，原始输入另行加密暂存。
     'CREATE TABLE IF NOT EXISTS import_jobs (id VARCHAR(64) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, state VARCHAR(16) NOT NULL, error TEXT NOT NULL, updated_at BIGINT NOT NULL)',
+    `CREATE TABLE IF NOT EXISTS voice_notes (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, title LONGTEXT NOT NULL, status VARCHAR(16) NOT NULL, error TEXT, transcript LONGTEXT, duration_ms BIGINT, mime VARCHAR(80) NOT NULL, size BIGINT NOT NULL, audio_path VARCHAR(80) NOT NULL, run_id VARCHAR(36), created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, applied_document_id VARCHAR(64)${useMysql() ? ', INDEX voice_note_workspace (workspace_id,owner_id,created_at)' : ''})`,
     // 站点配置与个人业务资料分开保存，配置正文使用相同的数据密钥加密。
     'CREATE TABLE IF NOT EXISTS site_settings (id VARCHAR(40) PRIMARY KEY, body LONGTEXT NOT NULL)',
     `CREATE TABLE IF NOT EXISTS verification_reports (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, document_id VARCHAR(128) NOT NULL, body LONGTEXT NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX verification_scope (owner_id,workspace_id,created_at)' : ''})`,
@@ -148,6 +149,9 @@ async function init() {
   if (!useMysql()) {
     await raw('CREATE INDEX IF NOT EXISTS admin_session_user ON admin_sessions (user_id)');
     await raw('CREATE INDEX IF NOT EXISTS admin_session_expiry ON admin_sessions (expires)');
+    await raw(
+      'CREATE INDEX IF NOT EXISTS voice_note_workspace ON voice_notes (workspace_id,owner_id,created_at)',
+    );
   }
   const columns = await raw(
     useMysql()
@@ -556,7 +560,7 @@ export async function getChunks(id: string): Promise<Chunk[]> {
  * 在同一事务内删除当前用户的事项及索引。原始文件由接口层在事务成功后清理。
  */
 export async function deleteWorkspace(id: string, authorize?: () => Promise<void>) {
-  const jobs = await transaction(async () => {
+  const { jobs, recordings } = await transaction(async () => {
     // 删除前在事务内再次检查所有权并锁定事项。
     await getWorkspace(id, true);
     await authorize?.();
@@ -566,19 +570,29 @@ export async function deleteWorkspace(id: string, authorize?: () => Promise<void
       ownerId(),
     ]);
     await query('DELETE FROM import_jobs WHERE workspace_id=? AND owner_id=?', [id, ownerId()]);
+    const recordings = await query(
+      'SELECT audio_path FROM voice_notes WHERE workspace_id=? AND owner_id=?',
+      [id, ownerId()],
+    );
+    await query('DELETE FROM voice_notes WHERE workspace_id=? AND owner_id=?', [id, ownerId()]);
     // 删除该事项原有索引，后续按同一事项重新写入或完成整体删除。
     await query('DELETE FROM user_chunks WHERE workspace_id=?', [id]);
     // 只删除当前用户拥有的事项，其他账号的数据不受影响。
     await query('DELETE FROM user_workspaces WHERE id=? AND owner_id=?', [id, ownerId()]);
     await query('DELETE FROM team_workspaces WHERE workspace_id=?', [id]);
     await query('DELETE FROM dissolved_team_personal_workspaces WHERE workspace_id=?', [id]);
-    return pending;
+    return { jobs: pending, recordings };
   });
-  await Promise.all(
-    jobs.map((job) =>
+  await Promise.all([
+    ...jobs.map((job) =>
       unlink(path.join(dataDir, 'imports', path.basename(String(job.id)))).catch(() => undefined),
     ),
-  );
+    ...recordings.map(({ audio_path }) =>
+      unlink(path.join(dataDir, 'uploads', path.basename(String(audio_path)))).catch(
+        () => undefined,
+      ),
+    ),
+  ]);
 }
 
 /**

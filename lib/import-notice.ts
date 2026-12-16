@@ -84,7 +84,8 @@ export async function importNotice(
     if (idempotent) return workspace;
     throw new Error('这份文件已在当前事项中，可以直接查看');
   }
-  if (workspace.documents.length >= 5) throw new Error('每个事项最多关联 5 份通知');
+  if (workspace.documents.filter((doc) => doc.sourceKind !== 'meeting-note').length >= 5)
+    throw new Error('每个事项最多关联 5 份通知');
   // 文件名同时包含事项 ID 和内容摘要，不同用户同内容不会共用路径。
   const filePath = path.join(dataDir, 'uploads', `${id}-${hash}-${randomUUID()}`);
   // 原文件先加密再独占写入，仅当前系统用户可读写。
@@ -123,7 +124,8 @@ export async function importNotice(
     const updated = await mutateWorkspace(id, async (current) => {
       await assertOwnerAccess?.();
       // 加锁后再次检查数量，防止并发导入绕过五份限制。
-      if (current.documents.length >= 5) throw new Error('每个事项最多关联 5 份通知');
+      if (current.documents.filter((doc) => doc.sourceKind !== 'meeting-note').length >= 5)
+        throw new Error('每个事项最多关联 5 份通知');
       // 并发上传同一内容时只允许一份落库，其余副本由异常清理。
       if (current.documents.some((doc) => doc.id === hash))
         throw new Error('这份文件已在当前事项中，可以直接查看');

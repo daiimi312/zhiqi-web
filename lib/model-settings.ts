@@ -2,7 +2,7 @@ import { z } from 'zod';
 import dns from 'node:dns/promises';
 import https from 'node:https';
 import { Readable } from 'node:stream';
-import { modelProviders, type ModelForm } from './model-options.ts';
+import { asrProtocols, modelProviders, type ModelForm } from './model-options.ts';
 import { modelRequestBody } from './model-runtime.ts';
 import { publicAddress } from './web.ts';
 import { eventData } from './events.ts';
@@ -29,6 +29,18 @@ export function validModelUrl(input: string) {
     return false;
   }
 }
+export function validAsrUrl(input: string) {
+  if (!validModelUrl(input)) return false;
+  try {
+    const pathname = decodeURIComponent(new URL(input).pathname).replace(/\/+$/, '');
+    return !/\/(?:audio\/transcriptions|chat\/completions|services\/aigc\/multimodal-generation\/generation|services\/audio\/asr\/transcription)$/i.test(
+      pathname,
+    );
+  } catch {
+    return false;
+  }
+}
+
 // 校验时不输出 schema 的实际输入，避免将 Key 包含在错误响应中。
 export const modelSchema = z
   .object({
@@ -53,6 +65,26 @@ export const modelSchema = z
       .max(4096)
       .refine((value) => !/[\s\x00-\x1f]/.test(value)),
     visionModel: z.string().trim().max(200).default(''),
+    asrProtocol: z.enum(asrProtocols).optional(),
+    asrBaseUrl: z
+      .string()
+      .trim()
+      .max(2048)
+      .refine((value) => !value || validAsrUrl(value))
+      .transform((value) => value.replace(/\/+$/, ''))
+      .optional(),
+    asrModel: z
+      .string()
+      .trim()
+      .max(200)
+      .refine((value) => !/[\r\n]/.test(value))
+      .optional(),
+    asrApiKey: z
+      .string()
+      .trim()
+      .max(4096)
+      .refine((value) => !/[\s\x00-\x1f]/.test(value))
+      .optional(),
   })
   .strict();
 
@@ -89,6 +121,21 @@ export async function modelFetch(
       body: JSON.stringify(body),
     });
   }
+  return pinnedModelPost(
+    endpoint,
+    { 'Content-Type': 'application/json', Authorization: `Bearer ${value.apiKey}` },
+    JSON.stringify(body),
+    signal,
+  );
+}
+
+export async function pinnedModelPost(
+  endpoint: URL,
+  requestHeaders: Record<string, string>,
+  body: string | Buffer,
+  signal: AbortSignal,
+): Promise<Response> {
+  signal.throwIfAborted();
   // DNS 与请求共用超时；查询结束后移除监听，避免长请求累积取消处理器。
   let abort = () => {};
   const aborted = new Promise<never>((_, reject) => {
@@ -114,8 +161,7 @@ export async function modelFetch(
         servername: endpoint.hostname,
         headers: {
           Host: endpoint.host,
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${value.apiKey}`,
+          ...requestHeaders,
         },
       },
       (response) => {
@@ -141,7 +187,7 @@ export async function modelFetch(
       },
     );
     request.on('error', reject);
-    request.end(JSON.stringify(body));
+    request.end(body);
   });
 }
 

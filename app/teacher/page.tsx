@@ -192,7 +192,8 @@ export default function TeacherConsolePage() {
         (w.canUsePrivateWorkspace ?? (w.membershipRole ?? 'owner') === 'owner') &&
         !w.noticeId &&
         Array.isArray(w.documents) &&
-        w.documents.length > 0,
+        w.documents.length > 0 &&
+        !w.documents.some((document) => document.sourceKind === 'meeting-note'),
     );
   }, []);
 

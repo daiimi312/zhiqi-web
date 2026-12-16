@@ -5275,3 +5275,102 @@ html[data-platform='apple'] .alert {
     border-color: #fcd34d;
   }
 }
+
+/* 事项录音与管理端配置共用现有浅色表面。 */
+.asr-settings,
+.voice-form,
+.voice-note-card {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.asr-settings,
+.voice-notes > .voice-form,
+.voice-note-card {
+  border: 1px solid var(--line, #dce3ee);
+  border-radius: 14px;
+  background: var(--surface, #fff);
+  padding: 16px;
+}
+.asr-settings {
+  margin: 12px 0;
+}
+.asr-settings legend {
+  padding-inline: 6px;
+  font-weight: 650;
+}
+.asr-settings p,
+.voice-note-card :is(h4, p),
+.voice-notes .task-toolbar p {
+  margin: 0;
+}
+.asr-settings p,
+.voice-notes small {
+  color: var(--muted, #475569);
+  line-height: 1.5;
+}
+.voice-notes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.voice-form label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.voice-form :is(input, textarea) {
+  max-width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #dce3ee);
+  border-radius: 9px;
+  background: var(--surface, #fff);
+  color: inherit;
+  font: inherit;
+}
+.voice-form textarea {
+  resize: vertical;
+}
+.voice-note-card .task-toolbar {
+  align-items: start;
+  margin: 0;
+}
+.voice-note-card audio {
+  width: min(100%, 380px);
+}
+.voice-transcript {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24rem;
+  overflow-y: auto;
+}
+.voice-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.voice-warning {
+  border: 1px solid #e8c16d;
+  background: #fff7da;
+  color: #724400;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+html[data-platform='apple'] :is(.asr-settings, .voice-notes > .voice-form, .voice-note-card) {
+  background: var(--surface, rgb(255 255 255 / 0.8));
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-platform='apple'] :is(.asr-settings, .voice-notes > .voice-form, .voice-note-card) {
+    background: #fff;
+  }
+}
+@media (max-width: 480px) {
+  .voice-note-card,
+  .voice-notes > .voice-form,
+  .asr-settings {
+    padding: 12px;
+  }
+}

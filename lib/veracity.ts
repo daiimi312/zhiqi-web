@@ -177,6 +177,21 @@ export async function verifyNoticeSource(
     ],
   } satisfies Omit<VerificationReport, 'verdict' | 'evidence'>;
 
+  if (document.sourceKind === 'meeting-note') {
+    return {
+      ...base,
+      verdict: 'unverified',
+      evidence: [
+        {
+          code: 'meeting_note_only',
+          label: '会议速记是补充来源',
+          severity: 'warning',
+          detail: '请向主办方核对会议口述的时间、材料或资格要求。',
+        },
+      ],
+    };
+  }
+
   if (!document.url) {
     const imageOnly = document.mime.startsWith('image/');
     return {

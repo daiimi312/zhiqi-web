@@ -497,6 +497,7 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         );
         const view = await (await models('GET')).json();
         assert.equal(view.hasApiKey, true);
+        assert.equal(view.asrProtocol, 'openai-transcriptions');
         assert.ok(!JSON.stringify(view).includes(model.apiKey));
         await assert.rejects(models('PUT', { currentPassword: 'wrong', model }), /当前密码/);
         await assert.rejects(
@@ -531,6 +532,71 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
           assert.equal(currentModel().model, 'new-synthetic-model');
           assert.equal(currentModel().apiKey, model.apiKey);
         });
+        const asrApiKey = 'synthetic-asr-settings-secret';
+        const { hasApiKey: initialKeyPresent, ...initialVisible } = changed.settings;
+        assert.equal(initialKeyPresent, true);
+        const configured = await (
+          await models('PUT', {
+            currentPassword: password,
+            model: {
+              ...initialVisible,
+              apiKey: '',
+              asrBaseUrl: 'https://api.openai.com/v1',
+              asrModel: 'whisper-1',
+              asrApiKey,
+            },
+          })
+        ).json();
+        assert.equal(configured.settings.hasAsrApiKey, true);
+        const saved = await (await models('GET')).json();
+        assert.equal(saved.asrBaseUrl, 'https://api.openai.com/v1');
+        assert.equal(saved.asrProtocol, 'openai-transcriptions');
+        assert.equal(saved.hasAsrApiKey, true);
+        assert.ok(!('asrApiKey' in saved));
+        assert.ok(!JSON.stringify(configured).includes(asrApiKey));
+        const { hasApiKey: keyPresent, ...visible } = saved;
+        assert.equal(keyPresent, true);
+        await models('PUT', {
+          currentPassword: password,
+          model: { ...visible, apiKey: '', asrApiKey: '', asrModel: 'other-transcription-model' },
+        });
+        assert.equal((await savedModel()).asrApiKey, asrApiKey);
+        await assert.rejects(
+          models('PUT', {
+            currentPassword: password,
+            model: { ...visible, apiKey: '', asrBaseUrl: 'https://api.siliconflow.cn/v1' },
+          }),
+          (error) => error instanceof AuthError && error.status === 422,
+        );
+        await assert.rejects(
+          models('PUT', {
+            currentPassword: password,
+            model: { ...visible, apiKey: '', asrProtocol: 'qwen-chat' },
+          }),
+          (error) =>
+            error instanceof AuthError && error.status === 422 && /协议/.test(error.message),
+        );
+        const qwen = {
+          ...visible,
+          apiKey: '',
+          asrProtocol: 'qwen-chat',
+          asrBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1/',
+          asrModel: 'qwen3-asr-flash',
+          asrApiKey: 'qwen-synthetic-key',
+        };
+        const switched = await (
+          await models('PUT', { currentPassword: password, model: qwen })
+        ).json();
+        assert.equal(switched.settings.asrProtocol, 'qwen-chat');
+        assert.equal(
+          switched.settings.asrBaseUrl,
+          'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        );
+        assert.ok(!JSON.stringify(switched).includes(qwen.asrApiKey));
+        const legacyClient = { ...model, model: 'new-synthetic-model', apiKey: '' };
+        await models('PUT', { currentPassword: password, model: legacyClient });
+        assert.equal((await savedModel()).asrProtocol, 'qwen-chat');
+        assert.equal((await savedModel()).asrApiKey, qwen.asrApiKey);
       },
     );
     await t.test('saved sender and administrator survive a connection restart', async () => {

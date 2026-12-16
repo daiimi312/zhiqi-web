@@ -107,7 +107,7 @@ function workspaceDto(
   };
 }
 
-function workspaceChangeDto(access: WorkspaceAccess, workspace: Workspace) {
+export function workspaceChangeDto(access: WorkspaceAccess, workspace: Workspace) {
   const { teamId, teamName, sharedWithTeam, noticeId, canUsePrivateWorkspace } = access.workspace;
   return workspaceDto(
     { ...workspace, teamId, teamName, sharedWithTeam, noticeId },
@@ -496,6 +496,8 @@ function publishedSnapshot(
   workspace: Workspace,
   notice: Omit<PublishedNotice, 'fields' | 'documents' | 'tasks'>,
 ): PublishedNotice {
+  if (workspace.documents.some((document) => document.sourceKind === 'meeting-note'))
+    throw new P1Error('请使用只含官方通知的事项发布，会议速记仅用于补充事项要求', 422);
   return {
     ...notice,
     fields: workspace.fields.map((field) => ({

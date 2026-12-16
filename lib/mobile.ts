@@ -56,6 +56,13 @@ export function mobileRouteAllowed(parts: string[], method: string): boolean {
     if (parts.length === 1) return oneOf(method, 'GET', 'POST');
     if (!id) return false;
     if (parts.length === 2) return oneOf(method, 'GET', 'DELETE');
+    if (action === 'voice-notes') {
+      if (parts.length === 3) return oneOf(method, 'GET', 'POST');
+      if (parts.length === 4) return oneOf(method, 'PATCH', 'DELETE');
+      if (parts.length === 5 && extra === 'audio') return method === 'GET';
+      if (parts.length === 5 && (extra === 'retry' || extra === 'apply')) return method === 'POST';
+      return false;
+    }
     if (action === 'imports') {
       if (parts.length === 3) return oneOf(method, 'GET', 'POST');
       if (parts.length === 4) return oneOf(method, 'GET', 'POST', 'DELETE');

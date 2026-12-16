@@ -61,6 +61,7 @@ import {
   MaterialUploadError,
 } from '@/lib/remind';
 import { handleP1Request, ownedWorkspaceDto, P1Error } from '@/lib/p1';
+import { handleVoiceNotes, meetingDateWarning, VoiceNoteError } from '@/lib/voice-notes';
 import { handleCompetitionRequest } from '@/lib/competition';
 import { TeacherAuthError, teacherStatusFor } from '@/lib/teacher-auth';
 import { handleAdminApi } from '@/lib/admin-api';
@@ -176,6 +177,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     const execute = async () => {
       const competitionResponse = await handleCompetitionRequest(request, parts, user.id);
       if (competitionResponse) return competitionResponse;
+      if (resource === 'workspaces' && id && action === 'voice-notes')
+        return handleVoiceNotes(request, id, parts.slice(3), user.id);
       const p1Response = await handleP1Request(request, parts, user.id);
       if (p1Response) return p1Response;
       const assertOwnerAccess = async () => {
@@ -389,7 +392,17 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
           current.extractionMode = analysis.mode;
           // 只更新本次通知状态，再汇总所有文档，不能清掉其他通知仍存在的警告。
           const updatedDocument = current.documents.find((doc) => doc.id === itemId);
-          if (updatedDocument) updatedDocument.analysisWarning = analysis.warning;
+          if (updatedDocument) {
+            updatedDocument.analysisWarning =
+              updatedDocument.sourceKind === 'meeting-note'
+                ? [
+                    analysis.warning ? '会议速记智能整理未完成，可稍后重试。' : '',
+                    meetingDateWarning(current, updatedDocument.id),
+                  ]
+                    .filter(Boolean)
+                    .join('') || undefined
+                : analysis.warning;
+          }
           current.analysisWarning =
             current.documents
               .map((doc) => doc.analysisWarning)
@@ -558,6 +571,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     return await withModel(await savedModel(), () => withOwner(user.id, execute));
   } catch (error) {
     if (error instanceof MaterialUploadError) return json({ error: error.message }, error.status);
+    if (error instanceof VoiceNoteError)
+      return json({ error: error.message, code: error.code }, error.status);
     if (error instanceof P1Error) return json({ error: error.message }, error.status);
     // 只返回固定的配置验证提示，不暴露 Key、地址鉴权串或厂商响应正文。
     if (error instanceof ModelConfigurationError) return json({ error: error.message }, 502);

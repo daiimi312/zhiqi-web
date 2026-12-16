@@ -455,6 +455,8 @@ async function sourceSnapshot(workspaceId: string, userId: string) {
   if (scope?.notice_id || !canUseWorkspaceOwnerOperations(scope, userId))
     throw new CompetitionError('请使用本人创建的通知源稿', 404);
   const workspace = await withOwner(userId, () => getWorkspace(workspaceId));
+  if (workspace.documents.some((document) => document.sourceKind === 'meeting-note'))
+    throw new CompetitionError('请使用只含官方通知的事项发布，会议速记仅用于补充事项要求', 422);
   if (
     !workspace.documents.length ||
     workspace.documents.some((document) => !document.pages.some((page) => page.trim()))

@@ -29,6 +29,7 @@ export async function mobileWorkspacePage(
       name: document.name,
       mime: document.mime,
       mode: document.mode,
+      sourceKind: document.sourceKind,
       createdAt: document.createdAt,
       pageCount: document.pages.length,
     },
