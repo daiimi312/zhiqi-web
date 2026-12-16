@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import Link from 'next/link';
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -15,7 +14,6 @@ import {
   ChevronRight,
   Circle,
   Clock3,
-  Cpu,
   ExternalLink,
   FileArchive,
   FileCheck2,
@@ -23,7 +21,6 @@ import {
   FolderOpen,
   LayoutGrid,
   LoaderCircle,
-  Mail,
   MessageCircle,
   Plus,
   RefreshCw,
@@ -51,10 +48,8 @@ import {
   EXISTING_PASSWORD_MAX_LENGTH,
 } from '@/lib/password-policy';
 import AuthPanel from './auth-panel';
-// 首次部署与发件配置按需加载，普通工作台不必下载维护表单。
+// 首次部署表单按需加载。
 const SetupPanel = dynamic(() => import('./setup-panel'));
-const MailSettingsDialog = dynamic(() => import('./mail-settings-dialog'));
-const ModelSettingsDialog = dynamic(() => import('./model-settings-dialog'));
 import ProfileDialog from './profile-dialog';
 import EligibilityPanel from './eligibility-panel';
 import VerificationBanner from './verification-banner';
@@ -322,6 +317,7 @@ export default function Home() {
       if (version === refreshVersion.current) {
         // 使用当前服务器会话决定显示登录页还是工作台。
         setStatus(config);
+        if (config.user?.isAdmin) window.location.replace('/admin');
         // 开始新操作或成功刷新后清除旧错误。
         setError('');
       }
@@ -408,6 +404,15 @@ export default function Home() {
         onAuthenticated={sessionChanged}
       />
     );
+  if (status.user.isAdmin)
+    return (
+      <main className="login-page">
+        <div className="small-empty" role="status">
+          <LoaderCircle size={24} className="spin" />
+          <p>正在进入管理后台…</p>
+        </div>
+      </main>
+    );
   // 账号切换会卸载旧工作台；其迟到响应无法把上一用户资料写入新账号界面。
   return <WorkspaceHome key={status.user.id} status={status} onSessionChanged={sessionChanged} />;
 }
@@ -440,9 +445,7 @@ function WorkspaceHome({
   // 短期成功提示与错误分别保存。
   const [notice, setNotice] = useState('');
   // 只有服务器确认的部署管理员才显示邮箱配置入口。
-  const [mailSettings, setMailSettings] = useState(false);
   // 只有部署管理员可打开服务配置，普通账号不显示厂商或 Key 设置。
-  const [modelSettings, setModelSettings] = useState(false);
   // 控制通知导入弹窗。
   const [upload, setUpload] = useState(false);
   // 导入弹窗内的独立错误，不污染外层主页面和其他栏目。
@@ -1075,7 +1078,7 @@ function WorkspaceHome({
           })}
           {!workspaces.length && <span className="sidebar-muted">你的下一个计划，从这里开始</span>}
         </div>
-        {/* 账号区域提供个人条件、改密、管理员设置和退出入口，凭据不显示在页面。 */}
+        {/* 账号区域提供个人条件、改密和退出入口。 */}
         <div className="sidebar-bottom">
           <div className="profile">
             <div className="profile-user">
@@ -1083,9 +1086,7 @@ function WorkspaceHome({
               <div className="profile-info">
                 <div className="profile-name-row">
                   <strong>{status.user?.username}</strong>
-                  <span className={`profile-role-badge ${status.user?.isAdmin ? 'is-admin' : ''}`}>
-                    {status.user?.isAdmin ? '管理员' : '学生'}
-                  </span>
+                  <span className="profile-role-badge">学生</span>
                 </div>
                 <small>个人工作空间</small>
               </div>
@@ -1121,40 +1122,7 @@ function WorkspaceHome({
                 <KeyRound size={14} />
                 <span>修改密码</span>
               </button>
-              {status.user?.isAdmin && (
-                <button
-                  type="button"
-                  className="profile-action-btn"
-                  aria-label="模型服务设置"
-                  title="模型服务设置"
-                  onClick={() => setModelSettings(true)}
-                >
-                  <Cpu size={14} />
-                  <span>模型设置</span>
-                </button>
-              )}
-              {status.user?.isAdmin && (
-                <button
-                  type="button"
-                  className="profile-action-btn"
-                  aria-label="发件邮箱设置"
-                  title="发件邮箱设置"
-                  onClick={() => setMailSettings(true)}
-                >
-                  <Mail size={14} />
-                  <span>邮箱设置</span>
-                </button>
-              )}
             </div>
-            {status.user?.isAdmin && (
-              <div className="profile-admin-row">
-                <Link href="/admin" className="profile-admin-link">
-                  <UserCheck size={14} />
-                  <span>管理后台</span>
-                  <ArrowRight size={13} />
-                </Link>
-              </div>
-            )}
             <div className="profile-logout-row">
               <button
                 type="button"
@@ -1182,12 +1150,6 @@ function WorkspaceHome({
         </div>
       </aside>
 
-      {mailSettings && status.user?.isAdmin && (
-        <MailSettingsDialog onClose={() => setMailSettings(false)} onSaved={onSessionChanged} />
-      )}
-      {modelSettings && status.user?.isAdmin && (
-        <ModelSettingsDialog onClose={() => setModelSettings(false)} />
-      )}
       <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumb">
@@ -1204,12 +1166,6 @@ function WorkspaceHome({
             <strong aria-current="page">{navigationLabels[tab]}</strong>
           </div>
           <div className="topbar-right">
-            {status.user?.isAdmin && (
-              <Link href="/admin" className="button primary small">
-                <UserCheck size={13} />
-                进入管理后台
-              </Link>
-            )}
             <span className="today">{today()}</span>
           </div>
         </header>

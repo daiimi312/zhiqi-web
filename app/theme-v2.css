@@ -4063,6 +4063,7 @@ html[data-platform='apple'] .teacher-privacy-strip {
 
   .teacher-sidebar.open {
     transform: translateX(0);
+    visibility: visible;
   }
 
   .teacher-scroll-body {
@@ -4304,35 +4305,6 @@ html[data-platform='apple'] .teacher-privacy-strip {
 .teacher-pending-banner strong {
   color: #78350f;
   font-variant-numeric: tabular-nums;
-}
-
-/* 教师工作台管理员入口行 */
-.teacher-admin-entry-row {
-  padding: 8px 10px;
-  border-top: 1px solid rgba(15, 23, 42, 0.06);
-  background: rgba(239, 246, 255, 0.55);
-}
-
-.teacher-admin-entry-link {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 10px;
-  border-radius: 9px;
-  background: #ffffff;
-  border: 1px solid #bfdbfe;
-  color: #1d4ed8;
-  font-size: 12.5px;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.teacher-admin-entry-link > :last-child {
-  margin-left: auto;
-}
-
-.teacher-admin-entry-link:hover {
-  background: #eff6ff;
 }
 
 /* /teacher 未认证 / 驳回 / 过期状态拦截卡 */
@@ -4820,32 +4792,10 @@ html[data-platform='apple'] .teacher-status-gate {
   color: var(--muted);
 }
 
-.profile-admin-row {
-  padding: 0 10px 8px;
-}
-
-.profile-admin-link {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 9px;
-  background: rgba(37, 99, 235, 0.08);
-  border: 1px solid rgba(37, 99, 235, 0.2);
-  color: #1d4ed8;
-  font-size: 12.5px;
-  font-weight: 600;
-  text-decoration: none;
-  transition: background-color 0.15s ease;
-}
-
-.profile-admin-link:hover {
-  background: rgba(37, 99, 235, 0.15);
-}
-
 /* 完整管理后台 /admin */
+.admin-profile-actions > :last-child {
+  grid-column: 1 / -1;
+}
 .admin-kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));

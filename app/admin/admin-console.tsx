@@ -1,19 +1,21 @@
 'use client';
 
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import {
   AlertCircle,
-  ArrowLeft,
   BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock3,
+  Cpu,
   GraduationCap,
+  KeyRound,
   LayoutDashboard,
   LoaderCircle,
   LogOut,
+  Mail,
   Menu,
   RefreshCw,
   Search,
@@ -39,6 +41,15 @@ import type {
   TeacherAuthStatus,
 } from '../v2-types';
 import { formatBeijingDate, formatBeijingDateTime } from '../v2-types';
+import {
+  EXISTING_PASSWORD_MAX_LENGTH,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  PASSWORD_PLACEHOLDER,
+} from '@/lib/password-policy';
+
+const MailSettingsDialog = dynamic(() => import('../mail-settings-dialog'));
+const ModelSettingsDialog = dynamic(() => import('../model-settings-dialog'));
 
 export type AdminNavKey = 'overview' | 'users' | 'teachers' | 'teams';
 type TeacherFilterStatus = 'pending' | 'verified' | 'rejected' | 'expired' | 'all';
@@ -155,6 +166,7 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
   const [busyUserId, setBusyUserId] = useState('');
   const [error, setError] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
+  const [settingsDialog, setSettingsDialog] = useState<'model' | 'mail' | 'password' | null>(null);
 
   const overviewReqSeqRef = useRef(0);
   const usersReqSeqRef = useRef(0);
@@ -170,9 +182,6 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
     setAppsCursor(null);
     setTeams([]);
     setTeamsCursor(null);
-    if (typeof window !== 'undefined') {
-      window.location.href = '/admin/login';
-    }
   }, []);
 
   const handleAdminUnauthorized = useCallback(
@@ -186,8 +195,8 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
     [redirectAdminLogin],
   );
 
-  const loadSession = useCallback(async () => {
-    setLoading(true);
+  const loadSession = useCallback(async (showLoading = true) => {
+    if (showLoading) setLoading(true);
     setError('');
     try {
       const res = await fetch('/api/status');
@@ -196,7 +205,7 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '读取会话状态失败');
     } finally {
-      setLoading(false);
+      if (showLoading) setLoading(false);
     }
   }, []);
 
@@ -611,12 +620,31 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                 <span className="profile-sub">全站治理与授权</span>
               </div>
             </div>
-            <div className="teacher-admin-entry-row">
-              <Link href="/teacher" className="teacher-admin-entry-link">
-                <GraduationCap size={14} />
-                <span>教师工作台</span>
-                <ArrowLeft size={13} />
-              </Link>
+            <div className="profile-actions admin-profile-actions">
+              <button
+                type="button"
+                className="profile-action-btn"
+                onClick={() => setSettingsDialog('model')}
+              >
+                <Cpu size={14} />
+                模型设置
+              </button>
+              <button
+                type="button"
+                className="profile-action-btn"
+                onClick={() => setSettingsDialog('mail')}
+              >
+                <Mail size={14} />
+                邮箱设置
+              </button>
+              <button
+                type="button"
+                className="profile-action-btn"
+                onClick={() => setSettingsDialog('password')}
+              >
+                <KeyRound size={14} />
+                修改密码
+              </button>
             </div>
             <div className="profile-logout-row">
               <button
@@ -651,14 +679,6 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
           </div>
 
           <div className="topbar-right">
-            <Link href="/teacher" className="button secondary small">
-              <GraduationCap size={13} />
-              教师工作台
-            </Link>
-            <Link href="/" className="button secondary small">
-              <ArrowLeft size={13} />
-              学生工作台
-            </Link>
             <button
               type="button"
               className="button secondary small"
@@ -1397,6 +1417,23 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
         </main>
       </div>
 
+      {settingsDialog === 'model' && (
+        <ModelSettingsDialog onClose={() => setSettingsDialog(null)} />
+      )}
+      {settingsDialog === 'mail' && (
+        <MailSettingsDialog
+          onClose={() => setSettingsDialog(null)}
+          onSaved={() => loadSession(false)}
+        />
+      )}
+      {settingsDialog === 'password' && (
+        <AdminPasswordDialog
+          onClose={() => setSettingsDialog(null)}
+          onChanged={handleLogout}
+          onExpired={redirectAdminLogin}
+        />
+      )}
+
       {/* 弹窗 1：驳回教师认证申请 */}
       {rejectTarget && (
         <div
@@ -1602,6 +1639,123 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
           </section>
         </div>
       )}
+    </div>
+  );
+}
+
+function AdminPasswordDialog({
+  onClose,
+  onChanged,
+  onExpired,
+}: {
+  onClose: () => void;
+  onChanged: () => Promise<void>;
+  onExpired: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function changePassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const input = new FormData(event.currentTarget);
+    const password = String(input.get('password') ?? '');
+    if (password !== input.get('confirmPassword')) {
+      setError('两次输入的新密码不一致');
+      return;
+    }
+
+    setError('');
+    setBusy(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: input.get('currentPassword'), password }),
+      });
+      if (res.status === 401) {
+        onExpired();
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '修改密码失败');
+      await onChanged();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '修改密码失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="modal-backdrop"
+      onClick={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !busy) onClose();
+      }}
+    >
+      <section className="modal compact" role="dialog" aria-modal="true" aria-label="修改密码">
+        <div className="modal-header">
+          <h2>修改密码</h2>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="关闭"
+            onClick={onClose}
+            disabled={busy}
+          >
+            <X size={20} />
+          </button>
+        </div>
+        <form onSubmit={changePassword}>
+          <p className="subtle-note">更新密码后，请重新登录管理后台。</p>
+          <label>
+            原密码
+            <input
+              name="currentPassword"
+              type="password"
+              autoComplete="current-password"
+              maxLength={EXISTING_PASSWORD_MAX_LENGTH}
+              required
+              autoFocus
+            />
+          </label>
+          <label>
+            新密码
+            <input
+              name="password"
+              type="password"
+              autoComplete="new-password"
+              placeholder={PASSWORD_PLACEHOLDER}
+              minLength={PASSWORD_MIN_LENGTH}
+              maxLength={PASSWORD_MAX_LENGTH}
+              required
+            />
+          </label>
+          <label>
+            确认新密码
+            <input
+              name="confirmPassword"
+              type="password"
+              autoComplete="new-password"
+              minLength={PASSWORD_MIN_LENGTH}
+              maxLength={PASSWORD_MAX_LENGTH}
+              required
+            />
+          </label>
+          {error && (
+            <p className="error-text" role="alert">
+              {error}
+            </p>
+          )}
+          <button type="submit" className="button primary full" disabled={busy}>
+            {busy ? '正在更新…' : '更新密码'}
+          </button>
+        </form>
+      </section>
     </div>
   );
 }

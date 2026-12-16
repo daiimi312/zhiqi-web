@@ -27,7 +27,6 @@ import {
   Sparkles,
   Trash2,
   Trophy,
-  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -236,9 +235,12 @@ export default function TeacherConsolePage() {
       setStatus(statusData);
       if (statusData.auth || !statusData.user) return;
 
-      const userIsAdmin = Boolean(statusData.user.isAdmin);
+      if (statusData.user.isAdmin) {
+        window.location.replace('/admin');
+        return;
+      }
       const tStatus = statusData.user.teacherStatus;
-      if (!userIsAdmin && (tStatus === 'none' || tStatus === 'rejected' || tStatus === 'expired')) {
+      if (tStatus === 'none' || tStatus === 'rejected' || tStatus === 'expired') {
         setContext(null);
         setWorkspaces([]);
         return;
@@ -267,6 +269,7 @@ export default function TeacherConsolePage() {
           owned.some((w) => w.id === prev) ? prev : owned[0]?.id || '',
         );
       }
+      return true;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加载教师工作台失败');
     } finally {
@@ -808,12 +811,12 @@ export default function TeacherConsolePage() {
 
   const currentNavMeta = navItems.find((item) => item.key === activeNav) || navItems[0];
 
-  if (loading) {
+  if (loading || status?.user?.isAdmin) {
     return (
       <main className="login-page">
         <div className="small-empty">
           <LoaderCircle size={24} className="spin" />
-          <p>正在进入知期教师工作台…</p>
+          <p>{status?.user?.isAdmin ? '正在进入管理后台…' : '正在进入知期教师工作台…'}</p>
         </div>
       </main>
     );
@@ -843,13 +846,11 @@ export default function TeacherConsolePage() {
     );
   }
 
-  const isAdmin = Boolean(status.user.isAdmin || context?.user?.isAdmin);
   const teacherStatus: TeacherAuthStatus | null | undefined = status.user.teacherStatus;
   const reviewDeadline = status.user.teacherReviewDeadline || null;
   const rejectReason = status.user.teacherRejectReason || null;
   const isBlockedTeacher =
-    !isAdmin &&
-    (teacherStatus === 'none' || teacherStatus === 'rejected' || teacherStatus === 'expired');
+    teacherStatus === 'none' || teacherStatus === 'rejected' || teacherStatus === 'expired';
 
   if (isBlockedTeacher) {
     const statusTitle =
@@ -959,7 +960,7 @@ export default function TeacherConsolePage() {
   const username = context?.user?.username || status.user.username;
   const teacherUuid = context?.user?.id || status.user.id || '';
   const userInitial = (username || '师').slice(0, 1).toUpperCase();
-  const isPendingTeacher = !isAdmin && teacherStatus === 'pending';
+  const isPendingTeacher = teacherStatus === 'pending';
 
   function renderAdvisedTeamsCard() {
     return (
@@ -1141,7 +1142,7 @@ export default function TeacherConsolePage() {
                 <div className="profile-name-row">
                   <strong>{username}</strong>
                   <span className="profile-role-badge">
-                    {isAdmin ? '管理员' : isPendingTeacher ? '待审核教师' : '教师'}
+                    {isPendingTeacher ? '待审核教师' : '教师'}
                   </span>
                 </div>
                 <span className="profile-sub">
@@ -1167,15 +1168,6 @@ export default function TeacherConsolePage() {
                 {isPendingTeacher && (
                   <small className="subtle-note">通过管理员审核后可被队长添加为指导教师</small>
                 )}
-              </div>
-            )}
-            {isAdmin && (
-              <div className="teacher-admin-entry-row">
-                <Link href="/admin" className="teacher-admin-entry-link">
-                  <UserCheck size={14} />
-                  <span>管理后台</span>
-                  <ArrowRight size={13} />
-                </Link>
               </div>
             )}
             <div className="profile-logout-row">
@@ -1217,18 +1209,11 @@ export default function TeacherConsolePage() {
             </div>
           </div>
           <div className="topbar-right">
-            {isAdmin && (
-              <Link href="/admin" className="button secondary small">
-                <UserCheck size={13} />
-                管理后台
-              </Link>
-            )}
             <button
               type="button"
               className="button secondary small"
-              onClick={() => {
-                void loadInitial();
-                if (selectedCompetitionId) {
+              onClick={async () => {
+                if ((await loadInitial()) && selectedCompetitionId) {
                   void loadCompetitionMeta(selectedCompetitionId);
                   void loadDashboardAndTeams(
                     selectedCompetitionId,
