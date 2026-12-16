@@ -27,7 +27,10 @@ export async function embed(texts: string[]): Promise<number[][]> {
   const response = await fetch(`${base.replace(/\/$/, '')}/embeddings`, {
     method: 'POST',
     signal: AbortSignal.timeout(45000),
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${key}`,
+    },
     body: JSON.stringify({ model: process.env.EMBEDDING_MODEL, input: texts }),
   });
   // 服务状态异常时停止解析，交由调用方决定是否退回关键词检索。
@@ -60,9 +63,12 @@ const fieldSchema = z.object({
  * 分批整理原文并逐条核验页码与引文。批次包含原始页码，长文件不会因请求预算而截断。
  * 格式或引用错误只重试当前批次一次；重试后保留通过核验的字段，并明确标记遗漏。
  */
-async function analyzeWithAI(
-  document: NoticeDocument,
-): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules'; warning?: string }> {
+async function analyzeWithAI(document: NoticeDocument): Promise<{
+  fields: Field[];
+  chunks: Chunk[];
+  mode: 'ai' | 'rules';
+  warning?: string;
+}> {
   // 从完整原文建立带原始页码的检索片段。
   const chunks = splitChunks(document);
   // 按原片段顺序收集可选向量。
@@ -330,9 +336,12 @@ async function analyzeWithAI(
 /**
  * 提供统一的通知整理入口。服务异常时保存可回查的基础提取结果，并附可重试提示。
  */
-export async function analyze(
-  document: NoticeDocument,
-): Promise<{ fields: Field[]; chunks: Chunk[]; mode: 'ai' | 'rules'; warning?: string }> {
+export async function analyze(document: NoticeDocument): Promise<{
+  fields: Field[];
+  chunks: Chunk[];
+  mode: 'ai' | 'rules';
+  warning?: string;
+}> {
   try {
     // 优先执行分批整理，异常由当前入口统一回退。
     return await analyzeWithAI(document);
@@ -453,7 +462,10 @@ export async function answer(
         failure
           ? { kind: failure.kind, status: failure.status }
           : error instanceof z.ZodError
-            ? error.issues.map((issue) => ({ code: issue.code, path: issue.path }))
+            ? error.issues.map((issue) => ({
+                code: issue.code,
+                path: issue.path,
+              }))
             : error instanceof Error
               ? error.name
               : 'Unknown',
@@ -500,7 +512,12 @@ export async function answer(
           status: 'done',
           detail: `找到 ${grounded.length} 条可回查原文的片段`,
         },
-        { id: 'fallback', label: '回答未完成', status: 'error', detail: reason },
+        {
+          id: 'fallback',
+          label: '回答未完成',
+          status: 'error',
+          detail: reason,
+        },
       ];
       return {
         text: grounded.length
@@ -538,7 +555,10 @@ export async function answer(
         role: 'user',
         content: JSON.stringify({
           question,
-          references: sources.map((source, i) => ({ number: i + 1, ...source })),
+          references: sources.map((source, i) => ({
+            number: i + 1,
+            ...source,
+          })),
         }),
       },
     ],
@@ -563,5 +583,9 @@ export async function answer(
   if (!parsed.citations.length && !parsed.answer.includes('未找到'))
     throw new Error('回答缺少原文来源，请重试');
   // 正文编号与来源数组保持一致，仅显示通过编号校验的引用。
-  return { text: parsed.answer, sources, mode: vectors.length ? '通知问答' : '通知问答' };
+  return {
+    text: parsed.answer,
+    sources,
+    mode: vectors.length ? '通知问答' : '通知问答',
+  };
 }

@@ -112,7 +112,11 @@ const summary = {
 await writeFile(outputFile, JSON.stringify(summary, null, 2) + '\n');
 console.log(
   JSON.stringify(
-    { gold: summary.gold, citations: summary.citations, qualifications: summary.qualifications },
+    {
+      gold: summary.gold,
+      citations: summary.citations,
+      qualifications: summary.qualifications,
+    },
     null,
     2,
   ),

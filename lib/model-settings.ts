@@ -82,7 +82,10 @@ export async function modelFetch(
       method: 'POST',
       redirect: 'error',
       signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${value.apiKey}` },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${value.apiKey}`,
+      },
       body: JSON.stringify(body),
     });
   }
@@ -183,10 +186,17 @@ export async function verifyModel(value: ModelForm) {
   };
   try {
     const messages: Record<string, unknown>[] = [
-      { role: 'user', content: 'Return exactly this JSON object: {"ok":true}.' },
+      {
+        role: 'user',
+        content: 'Return exactly this JSON object: {"ok":true}.',
+      },
     ];
     const json = await jsonBody(
-      await post({ messages, max_tokens: 1024, response_format: { type: 'json_object' } }),
+      await post({
+        messages,
+        max_tokens: 1024,
+        response_format: { type: 'json_object' },
+      }),
     );
     if (JSON.parse(json.choices?.[0]?.message?.content || 'null')?.ok !== true)
       throw new ModelConfigurationError(
@@ -209,7 +219,10 @@ export async function verifyModel(value: ModelForm) {
       await post({
         messages: [{ role: 'user', content: 'Call deployment_probe with ok=true.' }],
         tools: [probe],
-        tool_choice: { type: 'function', function: { name: 'deployment_probe' } },
+        tool_choice: {
+          type: 'function',
+          function: { name: 'deployment_probe' },
+        },
         max_tokens: 1024,
       }),
     );
@@ -235,7 +248,9 @@ export async function verifyModel(value: ModelForm) {
           tool_calls: [call],
           // 某些厂商要求工具往返时原样携带此字段；只在服务器请求内存传递。
           ...(typeof planned.choices?.[0]?.message?.reasoning_content === 'string'
-            ? { reasoning_content: planned.choices[0].message.reasoning_content }
+            ? {
+                reasoning_content: planned.choices[0].message.reasoning_content,
+              }
             : {}),
         },
         { role: 'tool', tool_call_id: call.id, content: '{"ok":true}' },

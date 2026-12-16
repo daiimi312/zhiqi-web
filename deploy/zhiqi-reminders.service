@@ -1,0 +1,18 @@
+[Unit]
+Description=Zhiqi due material reminder sweep
+After=network.target
+
+[Service]
+Type=oneshot
+User=zhiqi
+Group=zhiqi
+WorkingDirectory=/opt/example-app
+Environment=NODE_ENV=production
+EnvironmentFile=/opt/example-app/.env.local
+ExecStart=/opt/node-v24.16.0-linux-x64/bin/node --experimental-strip-types /opt/example-app/scripts/remind.mjs
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/example-app/.data

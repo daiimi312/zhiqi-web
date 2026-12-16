@@ -96,7 +96,13 @@ export function mailConfiguration(environment: Environment = process.env) {
       user,
       accessToken,
       ...(canRefresh
-        ? { refreshToken, clientId, clientSecret, accessUrl, requestTimeout: 15000 }
+        ? {
+            refreshToken,
+            clientId,
+            clientSecret,
+            accessUrl,
+            requestTimeout: 15000,
+          }
         : {}),
     };
   } else throw configurationError();

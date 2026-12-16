@@ -64,7 +64,14 @@ test('允许跨校不等于必须跨校，明确的同校限制和附带条件�
     const notice = { documents: [{ ...document, pages: [quote] }], fields: [] };
     for (const sameSchool of [null, true, false]) {
       const result = evaluateEligibility(
-        { groups: [{ label: '资格要求', conditions: [condition('sameSchool', [false], quote)] }] },
+        {
+          groups: [
+            {
+              label: '资格要求',
+              conditions: [condition('sameSchool', [false], quote)],
+            },
+          ],
+        },
         notice,
         { ...emptyProfile(), sameSchool },
       );
@@ -74,7 +81,14 @@ test('允许跨校不等于必须跨校，明确的同校限制和附带条件�
   }
   for (const quote of ['不得跨校组队', '不可跨校组队', '必须来自同一所学校']) {
     const result = evaluateEligibility(
-      { groups: [{ label: '资格要求', conditions: [condition('sameSchool', [true], quote)] }] },
+      {
+        groups: [
+          {
+            label: '资格要求',
+            conditions: [condition('sameSchool', [true], quote)],
+          },
+        ],
+      },
       { documents: [{ ...document, pages: [quote] }], fields: [] },
       { ...emptyProfile(), sameSchool: false },
     );
@@ -87,7 +101,11 @@ test('允许跨校不等于必须跨校，明确的同校限制和附带条件�
       documents: [{ ...document, pages: [document.pages[0] + permission] }],
       fields: [
         ...fields,
-        { ...fields[0], value: permission, source: { ...fields[0].source, quote: permission } },
+        {
+          ...fields[0],
+          value: permission,
+          source: { ...fields[0].source, quote: permission },
+        },
       ],
     },
     profile,
@@ -97,7 +115,10 @@ test('允许跨校不等于必须跨校，明确的同校限制和附带条件�
   const conditional = evaluateEligibility(
     {
       groups: [
-        { label: '资格要求', conditions: [condition('sameSchool', [false], quote, 'review')] },
+        {
+          label: '资格要求',
+          conditions: [condition('sameSchool', [false], quote, 'review')],
+        },
       ],
     },
     { documents: [{ ...document, pages: [quote] }], fields: [] },
@@ -109,7 +130,10 @@ test('允许跨校不等于必须跨校，明确的同校限制和附带条件�
       evaluateEligibility(
         {
           groups: [
-            { label: '资格要求', conditions: [condition('sameSchool', [false], '可跨校组队')] },
+            {
+              label: '资格要求',
+              conditions: [condition('sameSchool', [false], '可跨校组队')],
+            },
           ],
         },
         workspace,
@@ -176,8 +200,14 @@ test('不同组别独立比较；本校、相关专业与例外条件保留人�
   const result = evaluateEligibility(
     {
       groups: [
-        { label: '本科组', conditions: [condition('education', ['本科'], '本科组仅本科生。')] },
-        { label: '专科组', conditions: [condition('education', ['专科'], '专科组仅专科生。')] },
+        {
+          label: '本科组',
+          conditions: [condition('education', ['本科'], '本科组仅本科生。')],
+        },
+        {
+          label: '专科组',
+          conditions: [condition('education', ['专科'], '专科组仅专科生。')],
+        },
       ],
     },
     w,
@@ -246,7 +276,11 @@ test('按个人学历自动匹配高职组，排除本科专属条件并保留�
       },
     ],
   };
-  const result = evaluateEligibility(raw, w, { ...profile, education: '专科', teamSize: 4 });
+  const result = evaluateEligibility(raw, w, {
+    ...profile,
+    education: '专科',
+    teamSize: 4,
+  });
   assert.equal(result.status, 'match');
   assert.equal(result.groups.length, 1);
   assert.equal(result.selection?.label, '高职组');
@@ -304,7 +338,10 @@ test('组别按专业自动匹配；多条路径仍可能适用时不会任意�
         {
           groups: raw.groups.map((group) => ({
             ...group,
-            selectors: group.selectors.map((selector) => ({ ...selector, documentId: 'foreign' })),
+            selectors: group.selectors.map((selector) => ({
+              ...selector,
+              documentId: 'foreign',
+            })),
           })),
         },
         w,
@@ -322,7 +359,13 @@ test('分组表漏提取时仍从原文读取 A/B/C，并按默认适用对象�
     '赛事组别\n组别 适用对象 报名规则\n' + [graduate, undergraduate, college].join('\n');
   const w = {
     documents: [{ ...document, pages: [notice] }],
-    fields: [{ ...fields[0], source: { ...fields[0].source, quote: graduate }, value: graduate }],
+    fields: [
+      {
+        ...fields[0],
+        source: { ...fields[0].source, quote: graduate },
+        value: graduate,
+      },
+    ],
   };
   const raw = {
     groups: [
@@ -351,7 +394,9 @@ test('分组表漏提取时仍从原文读取 A/B/C，并按默认适用对象�
   });
   t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
     assert.ok(String(options.body).includes('高职高专院校学生'), '完整分组表必须发送给提取器');
-    return Response.json({ choices: [{ message: { content: JSON.stringify(raw) } }] });
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify(raw) } }],
+    });
   });
   const result = await checkEligibility(w, { ...profile, education: '专科' });
   assert.equal(result.mode, 'ai');
@@ -377,7 +422,12 @@ test('分组表漏提取时仍从原文读取 A/B/C，并按默认适用对象�
     team = '每支参赛队由1-3名来自同一所学校的学生组成。',
     advisor = '每队可配备不超过2名指导老师。';
   const complete = {
-    documents: [{ ...document, pages: [notice + '\n' + [common, team, advisor].join('\n')] }],
+    documents: [
+      {
+        ...document,
+        pages: [notice + '\n' + [common, team, advisor].join('\n')],
+      },
+    ],
     fields: [
       ...w.fields,
       ...[common, team, advisor].map((quote) => ({
@@ -439,7 +489,12 @@ test('模型失败、结构或引用不合法时仅保留待人工核对的原�
         {
           message: {
             content: JSON.stringify({
-              groups: [{ label: '伪造', conditions: [{ ...core[0], quote: '伪造内容' }] }],
+              groups: [
+                {
+                  label: '伪造',
+                  conditions: [{ ...core[0], quote: '伪造内容' }],
+                },
+              ],
             }),
           },
         },
@@ -463,7 +518,11 @@ test('通知仅完成部分提取时，即使已知条件符合也不能宣称�
     Response.json({
       choices: [
         {
-          message: { content: JSON.stringify({ groups: [{ label: '本科组', conditions: core }] }) },
+          message: {
+            content: JSON.stringify({
+              groups: [{ label: '本科组', conditions: core }],
+            }),
+          },
         },
       ],
     }),

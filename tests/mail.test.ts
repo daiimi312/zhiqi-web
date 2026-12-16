@@ -42,7 +42,10 @@ test('sender selection, credentials and encrypted SMTP configuration', async (t)
       });
       assert.equal(config.provider, 'qq');
       assert.equal(config.options.url, undefined);
-      assert.deepEqual(config.options.auth, { user: base.SMTP_USER, pass: base.SMTP_PASS });
+      assert.deepEqual(config.options.auth, {
+        user: base.SMTP_USER,
+        pass: base.SMTP_PASS,
+      });
       assert.throws(() =>
         mailConfiguration({
           MAIL_FROM: base.MAIL_FROM,
@@ -65,7 +68,11 @@ test('sender selection, credentials and encrypted SMTP configuration', async (t)
     assert.equal(custom.options.requireTLS, true);
     for (const port of ['0', '-1', '65536', '1.5', 'invalid'])
       assert.throws(() =>
-        mailConfiguration({ ...base, SMTP_HOST: 'smtp.example.com', SMTP_PORT: port }),
+        mailConfiguration({
+          ...base,
+          SMTP_HOST: 'smtp.example.com',
+          SMTP_PORT: port,
+        }),
       );
     assert.throws(() => mailConfiguration({ ...base, SMTP_PROVIDER: 'unknown' }));
     assert.throws(() => mailConfiguration({ ...base, SMTP_URL: 'https://smtp.example.com' }));
@@ -139,7 +146,10 @@ test('SMTP acceptance is distinct from inbox delivery and failures release conne
     t.mock.method(console, 'info', (...items: unknown[]) => {
       logs.push(items);
     });
-    assert.deepEqual(await verifyMailConnection(process.env), { provider: 'qq', verified: true });
+    assert.deepEqual(await verifyMailConnection(process.env), {
+      provider: 'qq',
+      verified: true,
+    });
     assert.equal(messages.length, 0, 'Connection checks must not send any email');
     for (const domain of [
       'qq.com',

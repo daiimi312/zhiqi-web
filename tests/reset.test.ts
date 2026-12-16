@@ -19,14 +19,10 @@ test('全站清空命令要求显式目标，删除全部业务数据但保留�
   const { installationRequired } = await import('../lib/installation.ts');
   const reset = fileURLToPath(new URL('../scripts/reset-data.mjs', import.meta.url));
   try {
-    await query('INSERT INTO users VALUES (?,?,?,?,?,?)', [
-      'user',
-      'reset_user',
-      'hash',
-      'encrypted',
-      0,
-      'hash',
-    ]);
+    await query(
+      'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password,created_at) VALUES (?,?,?,?,?,?,?)',
+      ['user', 'reset_user', 'hash', 'encrypted', 0, 'hash', Date.now()],
+    );
     await query('INSERT INTO sessions VALUES (?,?,?)', ['token', 'user', Date.now() + 1000]);
     await query('INSERT INTO challenges VALUES (?,?,?,?,?,?)', [
       'challenge',
@@ -48,7 +44,10 @@ test('全站清空命令要求显式目标，删除全部业务数据但保留�
     ]);
     await query('INSERT INTO user_chunks VALUES (?,?)', ['workspace', 'encrypted']);
     await query('INSERT INTO user_profiles VALUES (?,?)', ['user', 'encrypted']);
-    await writeSiteSetting('installation', { ownerId: 'user', completedAt: Date.now() });
+    await writeSiteSetting('installation', {
+      ownerId: 'user',
+      completedAt: Date.now(),
+    });
     await writeSiteSetting('mail', {
       SMTP_PROVIDER: 'qq',
       SMTP_PASS: 'test-only-global-mail-setting',

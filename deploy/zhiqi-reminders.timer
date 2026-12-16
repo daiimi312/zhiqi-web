@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Zhiqi material reminders hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5m
+Unit=zhiqi-reminders.service
+
+[Install]
+WantedBy=timers.target

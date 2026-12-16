@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { StoredDataError } from './api-errors.ts';
 
 // 把配置的数据目录转成绝对路径，未配置时使用项目下的 .data。
 export const dataDir = path.resolve(/* turbopackIgnore: true */ process.env.DATA_DIR || '.data');
@@ -72,6 +73,13 @@ export function unseal(value: string) {
   decipher.setAuthTag(Buffer.from(tag, 'base64'));
   // 完整性验证成功后才返回完整明文，验证失败会直接抛错。
   return Buffer.concat([decipher.update(Buffer.from(body, 'base64')), decipher.final()]);
+}
+export function decodeStored<T>(value: unknown): T {
+  try {
+    return JSON.parse(unseal(String(value)).toString()) as T;
+  } catch (error) {
+    throw new StoredDataError('已保存的数据无法读取', { cause: error });
+  }
 }
 // 高随机度会话令牌使用 SHA-256 摘要保存，数据库无需持有原令牌。
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');

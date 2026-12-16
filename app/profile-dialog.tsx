@@ -89,75 +89,83 @@ export default function ProfileDialog({
         </div>
         {/* 保存只发送个人条件，归属和更新时间由服务器填写。 */}
         <form onSubmit={save}>
-          <div className="profile-fields">
-            {/* 学校和专业按实际文字填写，不自动猜测学校类型或专业资格。 */}
-            {(['school', 'major'] as const).map((key) => (
-              <label key={key}>
-                {profileLabels[key]}
-                <input
-                  value={draft[key] || ''}
-                  maxLength={100}
-                  disabled={busy}
-                  onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
-                />
-              </label>
-            ))}
-            {/* 学历、学习形式、学籍和年级复用固定选项，空值表示未知。 */}
-            {(Object.keys(profileOptions) as (keyof typeof profileOptions)[]).map((key) => (
-              <label key={key}>
-                {profileLabels[key]}
+          <fieldset className="profile-section" disabled={busy}>
+            <legend>基本学籍</legend>
+            <div className="profile-fields">
+              {/* 学校和专业按实际文字填写，不自动猜测学校类型或专业资格。 */}
+              {(['school', 'major'] as const).map((key) => (
+                <label key={key}>
+                  {profileLabels[key]}
+                  <input
+                    value={draft[key] || ''}
+                    maxLength={100}
+                    disabled={busy}
+                    onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+                  />
+                </label>
+              ))}
+              {/* 学历、学习形式、学籍和年级复用固定选项，空值表示未知。 */}
+              {(Object.keys(profileOptions) as (keyof typeof profileOptions)[]).map((key) => (
+                <label key={key}>
+                  {profileLabels[key]}
+                  <select
+                    value={draft[key] || ''}
+                    disabled={busy}
+                    onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+                  >
+                    <option value="">暂不填写</option>
+                    {profileOptions[key].map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset className="profile-section" disabled={busy}>
+            <legend>参赛配置</legend>
+            <div className="profile-fields">
+              {/* 人数空输入转为 null，零位指导教师仍是有效已填写值。 */}
+              {(['teamSize', 'advisorCount'] as const).map((key) => (
+                <label key={key}>
+                  {profileLabels[key]}
+                  <input
+                    type="number"
+                    min={key === 'teamSize' ? 1 : 0}
+                    max={100}
+                    step={1}
+                    value={draft[key] ?? ''}
+                    disabled={busy}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        [key]: event.target.value === '' ? null : Number(event.target.value),
+                      })
+                    }
+                  />
+                </label>
+              ))}
+              <label>
+                队员是否同校
                 <select
-                  value={draft[key] || ''}
-                  disabled={busy}
-                  onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
-                >
-                  <option value="">暂不填写</option>
-                  {profileOptions[key].map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
-            {/* 人数空输入转为 null，零位指导教师仍是有效已填写值。 */}
-            {(['teamSize', 'advisorCount'] as const).map((key) => (
-              <label key={key}>
-                {profileLabels[key]}
-                <input
-                  type="number"
-                  min={key === 'teamSize' ? 1 : 0}
-                  max={100}
-                  step={1}
-                  value={draft[key] ?? ''}
+                  value={draft.sameSchool === null ? '' : String(draft.sameSchool)}
                   disabled={busy}
                   onChange={(event) =>
                     setDraft({
                       ...draft,
-                      [key]: event.target.value === '' ? null : Number(event.target.value),
+                      sameSchool: event.target.value === '' ? null : event.target.value === 'true',
                     })
                   }
-                />
+                >
+                  <option value="">暂不填写</option>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
               </label>
-            ))}
-            <label>
-              队员是否同校
-              <select
-                value={draft.sameSchool === null ? '' : String(draft.sameSchool)}
-                disabled={busy}
-                onChange={(event) =>
-                  setDraft({
-                    ...draft,
-                    sameSchool: event.target.value === '' ? null : event.target.value === 'true',
-                  })
-                }
-              >
-                <option value="">暂不填写</option>
-                <option value="true">是</option>
-                <option value="false">否</option>
-              </select>
-            </label>
-          </div>
+            </div>
+          </fieldset>
           <p className="subtle-note">可留空；未填写的条件不会判为符合。</p>
           {/* 保存失败保留表单，用户可修改后重试。 */}
           {error && (

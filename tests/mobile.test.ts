@@ -1,10 +1,71 @@
 import { test } from 'node:test';
+import dns from 'node:dns/promises';
+import https from 'node:https';
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import type { IncomingMessage, RequestOptions } from 'node:http';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { mobileGateway } from '../lib/mobile.ts';
+import { mobileGateway, mobileRouteAllowed } from '../lib/mobile.ts';
+
+test('mobile route access is an exact path and method allowlist for legacy and v2 clients', () => {
+  const allowed: [string[], string][] = [
+    [['status'], 'GET'],
+    [['profile'], 'GET'],
+    [['profile'], 'PUT'],
+    [['privacy'], 'GET'],
+    [['workspaces'], 'GET'],
+    [['workspaces'], 'POST'],
+    [['workspaces', 'w'], 'GET'],
+    [['workspaces', 'w', 'imports'], 'POST'],
+    [['workspaces', 'w', 'pages', 'd'], 'GET'],
+    [['workspaces', 'w', 'verification'], 'POST'],
+    [['workspaces', 'w', 'materials'], 'GET'],
+    [['workspaces', 'w', 'materials', 'm'], 'PATCH'],
+    [['workspaces', 'w', 'materials', 'm', 'files'], 'POST'],
+    [['workspaces', 'w', 'members'], 'GET'],
+    [['workspaces', 'w', 'packs', 'p', 'annotations'], 'POST'],
+    [['classes', 'join'], 'POST'],
+    [['classes', 'mine'], 'GET'],
+    [['competitions'], 'GET'],
+    [['competitions', 'mine'], 'GET'],
+    [['competitions', 'join'], 'POST'],
+    [['competitions', 'c', 'notices'], 'GET'],
+    [['teams'], 'GET'],
+    [['teams'], 'POST'],
+    [['teams', 'join'], 'POST'],
+    [['teams', 't', 'invitations'], 'POST'],
+    [['teams', 't', 'members', 'm'], 'DELETE'],
+    [['teacher', 'context'], 'GET'],
+    [['teacher', 'competitions', 'c', 'dashboard'], 'GET'],
+    [['teacher', 'competitions', 'c', 'teams'], 'GET'],
+    [['teacher', 'competitions', 'c', 'review-queue'], 'GET'],
+    [['teacher', 'notices', 'n', 'dashboard', 'students'], 'GET'],
+  ];
+  for (const [parts, method] of allowed)
+    assert.equal(mobileRouteAllowed(parts, method), true, `${method} ${parts.join('/')}`);
+
+  const denied: [string[], string][] = [
+    [['settings', 'model'], 'GET'],
+    [['auth', 'setup'], 'POST'],
+    [['voice', 'status'], 'GET'],
+    [['workspaces', 'w', 'unknown'], 'GET'],
+    [['workspaces', 'w', 'verification'], 'DELETE'],
+    [['workspaces', 'w', 'materials', 'm', 'files', 'f', 'extra'], 'GET'],
+    [['teacher', 'classes'], 'POST'],
+    [['teacher', 'templates'], 'GET'],
+    [['competitions'], 'DELETE'],
+    [['competitions', 'c', 'invitations'], 'POST'],
+    [['teams', 't', 'members', 'm'], 'PATCH'],
+    [['notices', 'n', 'collaborators', 'join'], 'POST'],
+    [['workspaces', 'w', 'packs', 'p', 'submit'], 'GET'],
+  ];
+  for (const [parts, method] of denied)
+    assert.equal(mobileRouteAllowed(parts, method), false, `${method} ${parts.join('/')}`);
+});
 
 const directory = await mkdtemp(path.join(tmpdir(), 'zhiqi-mobile-'));
 process.env.DATA_DIR = directory;
@@ -41,14 +102,18 @@ test('mobile and browser share accounts while tokens, password changes and data 
       [ownerA, nameA],
       [ownerB, nameB],
     ])
-      await query('INSERT INTO users VALUES (?,?,?,?,?,?)', [
-        id,
-        username,
-        contactHash(username + '@example.com'),
-        seal(username + '@example.com'),
-        1,
-        await hashPassword('Mobile-123'),
-      ]);
+      await query(
+        'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password,created_at) VALUES (?,?,?,?,?,?,?)',
+        [
+          id,
+          username,
+          contactHash(username + '@example.com'),
+          seal(username + '@example.com'),
+          1,
+          await hashPassword('Mobile-123'),
+          Date.now(),
+        ],
+      );
     const original = async (
       request: Request,
       context: { params: Promise<{ parts: string[] }> },
@@ -105,7 +170,10 @@ test('mobile and browser share accounts while tokens, password changes and data 
     assert.match(credentials.token, /^[a-f\d]{64}$/);
     assert.equal(login.headers.get('set-cookie'), null);
     const other = await (
-      await call(['auth', 'login'], { identifier: nameB, password: 'Mobile-123' })
+      await call(['auth', 'login'], {
+        identifier: nameB,
+        password: 'Mobile-123',
+      })
     ).json();
     const item = newWorkspace('private-a');
     await withOwner(ownerA, () => saveWorkspace(item));
@@ -124,8 +192,11 @@ test('mobile and browser share accounts while tokens, password changes and data 
     });
     await t.test('cross-origin access and setup/configuration routes are blocked', async () => {
       assert.equal(
-        (await call(['auth', 'login'], {}, undefined, { Origin: 'https://attacker.example' }))
-          .status,
+        (
+          await call(['auth', 'login'], {}, undefined, {
+            Origin: 'https://attacker.example',
+          })
+        ).status,
         403,
       );
       assert.equal((await call(['auth', 'setup'], {})).status, 404);
@@ -157,13 +228,19 @@ test('mobile and browser share accounts while tokens, password changes and data 
           assert.equal((await proxyCall(origin)).status, 403);
         // 即使附带其他转发域名，也不能让跨站来源被当作本站。
         assert.equal(
-          (await proxyCall('https://other.example', { 'X-Forwarded-Host': 'other.example' }))
-            .status,
+          (
+            await proxyCall('https://other.example', {
+              'X-Forwarded-Host': 'other.example',
+            })
+          ).status,
           403,
         );
         assert.equal(
-          (await proxyCall('https://site.example:5675', { 'X-Forwarded-Proto': 'https,http' }))
-            .status,
+          (
+            await proxyCall('https://site.example:5675', {
+              'X-Forwarded-Proto': 'https,http',
+            })
+          ).status,
           403,
         );
       },
@@ -181,17 +258,39 @@ test('mobile and browser share accounts while tokens, password changes and data 
         const response = await echo(
           new Request('https://site.example/api/mobile/workspaces/x/tasks/y', {
             method: 'POST',
-            headers: { 'X-Zhiqi-Method': 'PATCH', Authorization: `Bearer ${credentials.token}` },
+            headers: {
+              'X-Zhiqi-Method': 'PATCH',
+              Authorization: `Bearer ${credentials.token}`,
+            },
             body: JSON.stringify({ status: 'done' }),
           }),
-          { params: Promise.resolve({ parts: ['workspaces', 'x', 'tasks', 'y'] }) },
+          {
+            params: Promise.resolve({
+              parts: ['workspaces', 'x', 'tasks', 'y'],
+            }),
+          },
         );
         assert.equal((await response.json()).method, 'PATCH');
         assert.equal(
-          (await call(['workspaces'], {}, credentials.token, { 'X-Zhiqi-Method': 'DELETE' }))
-            .status,
+          (
+            await call(['workspaces'], {}, credentials.token, {
+              'X-Zhiqi-Method': 'DELETE',
+            })
+          ).status,
           400,
         );
+        const rawPatch = await echo(
+          new Request('https://site.example/api/mobile/workspaces/x/tasks/y', {
+            method: 'PATCH',
+            headers: { Authorization: `Bearer ${credentials.token}` },
+          }),
+          {
+            params: Promise.resolve({
+              parts: ['workspaces', 'x', 'tasks', 'y'],
+            }),
+          },
+        );
+        assert.equal(rawPatch.status, 400);
       },
     );
     await t.test('changing password revokes both browser and old mobile sessions', async () => {
@@ -203,7 +302,11 @@ test('mobile and browser share accounts while tokens, password changes and data 
       const changed = await response.json();
       assert.ok(changed.token && changed.token !== credentials.token);
       assert.equal(
-        await currentUser(new Request('https://site.example', { headers: { Cookie: cookie } })),
+        await currentUser(
+          new Request('https://site.example', {
+            headers: { Cookie: cookie },
+          }),
+        ),
         null,
       );
       assert.equal((await call(['workspaces'], undefined, credentials.token)).status, 401);
@@ -213,7 +316,7 @@ test('mobile and browser share accounts while tokens, password changes and data 
     });
     await t.test(
       'background imports deduplicate, persist and preserve account/workspace boundaries',
-      async () => {
+      async (importTest) => {
         const second = newWorkspace('private-b');
         await withOwner(ownerB, () => saveWorkspace(second));
         const form = new FormData();
@@ -258,6 +361,37 @@ test('mobile and browser share accounts while tokens, password changes and data 
           ((await readImports(ownerB, second.id, bad.id)) as { state: string }).state,
           'error',
         );
+        importTest.mock.method(dns, 'lookup', (async () => [
+          { address: '8.8.8.8', family: 4 },
+        ]) as unknown as typeof dns.lookup);
+        importTest.mock.method(https, 'request', ((
+          url: URL,
+          _options: RequestOptions,
+          callback: (response: IncomingMessage) => void,
+        ) => {
+          assert.equal(url.hostname, 'gateway.boxuegu.com');
+          const request = new EventEmitter() as EventEmitter & {
+            end: () => void;
+          };
+          request.end = () =>
+            queueMicrotask(() => {
+              const response = Readable.from([JSON.stringify({ code: 10000 })]) as IncomingMessage;
+              response.statusCode = 200;
+              response.headers = { 'content-type': 'application/json' };
+              callback(response);
+            });
+          return request;
+        }) as unknown as typeof https.request);
+        const participant = new FormData();
+        participant.set('url', 'https://xuexi.boxuegu.com/matchProcess/?id=185275');
+        const event = await createImport(ownerB, second.id, participant);
+        await waitForImports();
+        const noticeFailure = (await readImports(ownerB, second.id, event.id)) as {
+          state: string;
+          error: string;
+        };
+        assert.equal(noticeFailure.state, 'error');
+        assert.match(noticeFailure.error, /传智杯参赛流程页面/);
         await withOwner(ownerB, () => deleteWorkspace(second.id));
         await assert.rejects(() => readImports(ownerB, second.id, bad.id));
       },

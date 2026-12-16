@@ -1,19 +1,36 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile, mkdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { query, transaction, withOwner, getWorkspace, dataDir } from './store.ts';
+import {
+  query,
+  transaction,
+  withOwner,
+  getWorkspace,
+  dataDir,
+  linkUnassignedWorkspaces,
+  canUseWorkspaceOwnerOperations,
+  teamWorkspaceScope,
+} from './store.ts';
 import { digest, seal, unseal } from './crypto.ts';
 import { importNotice } from './import-notice.ts';
 import { savedModel } from './model-config-store.ts';
 import { withModel } from './model-runtime.ts';
 import { AuthError } from './auth.ts';
+import { knownBusinessError } from './api-errors.ts';
+import { WebReadError } from './web.ts';
 
 // 原始输入单独加密暂存，数据库只存任务归属、状态和安全的错误提示。
 const directory = path.join(dataDir, 'imports');
 const running = new Map<string, Promise<void>>();
 const lease = 15 * 60 * 1000;
 type Input = { name: string; file?: string; text?: string; url?: string };
-type Job = { id: string; state: string; error: string; updated_at: number; workspace_id: string };
+type Job = {
+  id: string;
+  state: string;
+  error: string;
+  updated_at: number;
+  workspace_id: string;
+};
 const view = (row: Job) => ({
   id: row.id,
   workspaceId: row.workspace_id,
@@ -31,9 +48,20 @@ async function find(owner: string, workspace: string, id: string) {
   return row as unknown as Job;
 }
 
+async function assertWorkspaceImportRole(owner: string, workspace: string) {
+  if (!canUseWorkspaceOwnerOperations(await teamWorkspaceScope(workspace, owner), owner))
+    throw new AuthError('事项不存在或已删除', 404);
+}
+
+async function authorizeWorkspaceImport(owner: string, workspace: string) {
+  await linkUnassignedWorkspaces(owner);
+  await assertWorkspaceImportRole(owner, workspace);
+  await withOwner(owner, () => getWorkspace(workspace));
+}
+
 /** 接收完成后立即返回编号，解析在服务端继续，客户端可以安全地离开页面。 */
 export async function createImport(owner: string, workspace: string, form: FormData) {
-  await withOwner(owner, () => getWorkspace(workspace));
+  await authorizeWorkspaceImport(owner, workspace);
   const file = form.get('file');
   const input: Input = { name: String(form.get('name') || '').slice(0, 180) };
   if (typeof form.get('url') === 'string' && String(form.get('url')).trim()) {
@@ -65,14 +93,17 @@ export async function createImport(owner: string, workspace: string, form: FormD
       owner,
     ]);
     // 以事项行锁串行化去重；任务数量限制也不能被并发请求绕过。
-    await getWorkspace(workspace, true);
+    await assertWorkspaceImportRole(owner, workspace);
+    await withOwner(owner, () => getWorkspace(workspace, true));
     if ((await query('SELECT id FROM import_jobs WHERE id=?', [id])).length) return;
     const pending = await query(
       "SELECT id FROM import_jobs WHERE owner_id=? AND state IN ('queued','running','error')",
       [owner],
     );
     if (pending.length >= 12) throw new AuthError('待处理通知较多，请先重试或删除失败任务', 429);
-    await writeFile(path.join(directory, id), seal(Buffer.from(payload)), { mode: 0o600 });
+    await writeFile(path.join(directory, id), seal(Buffer.from(payload)), {
+      mode: 0o600,
+    });
     await query(
       'INSERT INTO import_jobs (id,owner_id,workspace_id,state,error,updated_at) VALUES (?,?,?,?,?,?)',
       [id, owner, workspace, 'queued', '', Date.now()],
@@ -104,6 +135,8 @@ function startImport(owner: string, workspace: string, id: string) {
         claimed = true;
       });
       if (!claimed) return;
+      const assertOwnerAccess = () => assertWorkspaceImportRole(owner, workspace);
+      await assertOwnerAccess();
       const input: Input = JSON.parse(
         unseal(await readFile(path.join(directory, id), 'utf8')).toString(),
       );
@@ -114,7 +147,7 @@ function startImport(owner: string, workspace: string, id: string) {
       else form.set('text', input.text || '');
       await withOwner(owner, async () =>
         withModel(await savedModel(), async () =>
-          importNotice(await getWorkspace(workspace), form, true),
+          importNotice(await getWorkspace(workspace), form, true, assertOwnerAccess),
         ),
       );
       await query('UPDATE import_jobs SET state=?,error=?,updated_at=? WHERE id=? AND owner_id=?', [
@@ -126,12 +159,16 @@ function startImport(owner: string, workspace: string, id: string) {
       ]);
       // 完成后删除暂存副本；正式原文已由共用导入流程加密保存。
       await unlink(path.join(directory, id)).catch(() => undefined);
-    } catch {
+    } catch (error) {
       // 不公开上游响应、密钥、数据库或磁盘细节；失败任务保留加密输入供重试。
+      const message =
+        error instanceof WebReadError || error instanceof AuthError
+          ? error.message
+          : (knownBusinessError(error)?.message ?? '本次整理未完成，请检查来源后重试。');
       if (claimed)
         await query(
           'UPDATE import_jobs SET state=?,error=?,updated_at=? WHERE id=? AND owner_id=?',
-          ['error', '本次整理未完成，请检查来源后重试。', Date.now(), id, owner],
+          ['error', message, Date.now(), id, owner],
         ).catch(() => undefined);
     }
   };
@@ -147,7 +184,7 @@ function startImport(owner: string, workspace: string, id: string) {
   running.set(id, promise);
 }
 export async function readImports(owner: string, workspace: string, id?: string, retry = false) {
-  await withOwner(owner, () => getWorkspace(workspace));
+  await authorizeWorkspaceImport(owner, workspace);
   const rows = id
     ? [await find(owner, workspace, id)]
     : ((await query(
@@ -189,7 +226,7 @@ export async function waitForImports() {
 
 /** 只允许移除自己的失败任务；进行中的任务不能被页面删除而留下仍执行的工作。 */
 export async function removeImport(owner: string, workspace: string, id: string) {
-  await withOwner(owner, () => getWorkspace(workspace));
+  await authorizeWorkspaceImport(owner, workspace);
   const job = await find(owner, workspace, id);
   if (job.state === 'queued' || job.state === 'running')
     throw new AuthError('请等待当前整理结束', 409);

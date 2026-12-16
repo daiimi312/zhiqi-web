@@ -276,7 +276,12 @@ test('五年制高职年级只用于对应学制；未知学制提示补充，�
       },
     ],
   };
-  const person = { ...emptyProfile(), education: '专科', grade: '大二', sameSchool: true };
+  const person = {
+    ...emptyProfile(),
+    education: '专科',
+    grade: '大二',
+    sameSchool: true,
+  };
   const unknown = evaluateEligibility(raw, workspace, person);
   assert.equal(unknown.groups[0].checks[0].field, '学制');
   assert.equal(unknown.groups[0].checks[0].status, 'missing');
@@ -285,12 +290,18 @@ test('五年制高职年级只用于对应学制；未知学制提示补充，�
     'match',
   );
   assert.ok(!unknown.groups[0].checks.some((check) => check.field === '学校'));
-  const threeYear = evaluateEligibility(raw, workspace, { ...person, programLength: '三年制' });
+  const threeYear = evaluateEligibility(raw, workspace, {
+    ...person,
+    programLength: '三年制',
+  });
   assert.ok(
     !threeYear.groups[0].checks.some((check) => check.field === '年级' || check.field === '学制'),
   );
   assert.equal(threeYear.status, 'match');
-  const fiveYear = evaluateEligibility(raw, workspace, { ...person, programLength: '五年制' });
+  const fiveYear = evaluateEligibility(raw, workspace, {
+    ...person,
+    programLength: '五年制',
+  });
   assert.equal(fiveYear.groups[0].checks[0].status, 'mismatch');
   const senior = evaluateEligibility(raw, workspace, {
     ...person,
@@ -312,7 +323,10 @@ test('五年制高职年级只用于对应学制；未知学制提示补充，�
   };
   assert.equal(evaluateEligibility(short, workspace, person).groups[0].checks[0].field, '学制');
   assert.equal(
-    evaluateEligibility(short, workspace, { ...person, programLength: '三年制' }).status,
+    evaluateEligibility(short, workspace, {
+      ...person,
+      programLength: '三年制',
+    }).status,
     'match',
   );
 });

@@ -2,6 +2,16 @@ import type { NextConfig } from 'next';
 
 // 统一声明框架配置和全站响应头，不在这里填写服务密钥。
 const config: NextConfig = {
+  // 关闭 Next.js 开发悬浮标，避免遮挡侧栏底部按钮或误触英文调试面板。
+  devIndicators: false,
+  // PDF/OCR 依赖包含 native canvas 与本地模型文件，保持 Node 服务端加载，不交给 Turbopack 打包。
+  serverExternalPackages: [
+    'pdfjs-dist',
+    '@napi-rs/canvas',
+    'tesseract.js',
+    '@tesseract.js-data/chi_sim',
+    '@tesseract.js-data/eng',
+  ],
   // 容器单独输出可搬运的服务端程序，原有本机和 systemd 发布方式保持不变。
   ...(process.env.DOCKER_BUILD === '1' ? { output: 'standalone' as const } : {}),
   // 为表单请求保留二十兆文件及少量表单开销，实际文件限制仍由接口校验。

@@ -41,6 +41,7 @@ export type NoticeDocument = {
   mime: string;
   // 只保存加密原文件的文件名，不接受客户端指定绝对路径。
   path: string;
+  hasOriginalFile?: boolean;
   // 按原始页序保存正文，空页也占据对应位置。
   pages: string[];
   // 服务器生成的创建时间，使用 ISO 格式。
@@ -72,6 +73,8 @@ export type Task = {
   suggested: boolean;
   // 仅用户明确核对后才标为已确认，生成结果不能自动确认。
   confirmed: boolean;
+  // 协作事项中的负责成员 ID；未分配保持 null。
+  assigneeMemberId?: string | null;
 };
 export type WorkflowStep = {
   // 记录的稳定 ID，用于页面更新、服务器查找和去重。
@@ -164,7 +167,11 @@ export type EligibilityResult = {
     missing?: string[];
   };
   // 只返回唯一适用路径及逐项核对，无法确定时保持空数组。
-  groups: { label: string; status: EligibilityStatus; checks: EligibilityCheck[] }[];
+  groups: {
+    label: string;
+    status: EligibilityStatus;
+    checks: EligibilityCheck[];
+  }[];
 };
 /** 一件校园事项及其关联资料。账号归属由数据库列和会话上下文管理，不由该对象的客户端字段决定。 */
 export type Workspace = {
@@ -178,6 +185,11 @@ export type Workspace = {
   createdAt: string;
   // 最近一次服务器保存时间，用于刷新界面和判断资料变化。
   updatedAt: string;
+  teamId?: string;
+  sharedWithTeam?: boolean;
+  canUsePrivateWorkspace?: boolean;
+  teamName?: string;
+  noticeId?: string;
   // 当前事项关联的真实通知快照。
   documents: NoticeDocument[];
   // 从这些通知提取并可能经过用户修订的要求。
@@ -209,8 +221,17 @@ export type Chunk = {
 export type Status = {
   // true 表示当前请求还需要完成登录。
   auth: boolean;
+  adminAuthenticated?: boolean;
   // 只包含当前会话公开身份，不携带邮箱密文或密码哈希。
-  user?: { id: string; username: string; contactVerified?: boolean; isAdmin?: boolean } | null;
+  user?: {
+    id: string;
+    username: string;
+    contactVerified?: boolean;
+    isAdmin?: boolean;
+    teacherStatus?: import('./teacher-auth.ts').TeacherStatus;
+    teacherReviewDeadline?: string | null;
+    teacherRejectReason?: string | null;
+  } | null;
   // 仅空站点开放首次部署，已有账号的站点始终走正常登录。
   setupRequired?: boolean;
   // 只声明邮箱验证码渠道是否配置，不公开发信授权信息。

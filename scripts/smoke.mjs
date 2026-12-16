@@ -46,7 +46,9 @@ try {
   // 验证产品不再接受创建预置演示资料的参数。
   assert.equal((await request('workspaces', 'POST', { demo: true })).status, 400);
   // 通过正常业务入口创建独立测试事项。
-  const created = await request('workspaces', 'POST', { title: '接口验收事项' });
+  const created = await request('workspaces', 'POST', {
+    title: '接口验收事项',
+  });
   assert.equal(created.status, 201);
   // 后续检查只在本次事项内进行，不改账号原有事项。
   let workspace = await created.json();

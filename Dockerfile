@@ -16,7 +16,7 @@ RUN DOCKER_BUILD=1 npm run build
 FROM dependencies AS production-dependencies
 RUN npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
-# 运行镜像包含 PDF、简体中文和英文 OCR，不需要在部署主机安装解析工具。
+# PDF.js、Canvas 与本地 OCR 模型都由 npm 依赖提供，不需要在部署主机安装 Poppler 或 Tesseract。
 FROM node:24-bookworm-slim AS runtime
 # 构建时可选择 Debian 镜像站；APT 继续使用镜像内的 Debian 官方签名密钥验证软件包。
 ARG DEBIAN_MIRROR=deb.debian.org
@@ -29,7 +29,7 @@ ENV NODE_ENV=production \
 RUN node -e "const fs=require('fs');fs.mkdirSync('/etc/ssl/certs',{recursive:true});fs.writeFileSync('/etc/ssl/certs/ca-certificates.crt',require('tls').rootCertificates.join('\n'))" \
     && sed -i "s|http://deb.debian.org|https://${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 update \
-    && apt-get install -y --no-install-recommends ca-certificates poppler-utils tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder --chown=node:node /app/.next/standalone ./

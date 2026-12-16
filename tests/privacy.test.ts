@@ -21,8 +21,9 @@ test('隐私公开信息只采用显式配置，不泄露发件账号、密钥�
   assert.ok(!JSON.stringify(result).includes('private'));
   assert.equal(privacyInfo(model, { SMTP_USER: 'private-sender@example.com' }).contactEmail, '');
   assert.equal(
-    privacyInfo(model, { PRIVACY_CONTACT_EMAIL: 'first@example.com\nsecond@example.com' })
-      .contactEmail,
+    privacyInfo(model, {
+      PRIVACY_CONTACT_EMAIL: 'first@example.com\nsecond@example.com',
+    }).contactEmail,
     '',
   );
   assert.equal(privacyInfo(model, { PRIVACY_OPERATOR_NAME: 'invalid\nname' }).operatorName, '');
@@ -36,9 +37,14 @@ test('小程序隐私读取可以匿名访问，不能借隐私路径调用管�
     return Response.json({ ok: true });
   });
   const call = (parts: string[], method = 'GET') =>
-    handler(new Request('https://example.com/api/mobile/' + parts.join('/'), { method }), {
-      params: Promise.resolve({ parts }),
-    });
+    handler(
+      new Request('https://example.com/api/mobile/' + parts.join('/'), {
+        method,
+      }),
+      {
+        params: Promise.resolve({ parts }),
+      },
+    );
   assert.equal((await call(['privacy'])).status, 200);
   assert.equal(called, 1);
   for (const [parts, method] of [

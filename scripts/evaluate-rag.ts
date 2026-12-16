@@ -24,11 +24,20 @@ const cases: { question: string; expected?: RegExp }[] = [
   { question: '一个队可以有多少名学生？', expected: /1-3名/ },
   { question: '指导老师最多几名？', expected: /2名指导/ },
   { question: '985本科生可以选择什么组？', expected: /只能报名A组/ },
-  { question: '小程序要结合哪些微信生态能力？', expected: /订阅消息|微信云开发/ },
+  {
+    question: '小程序要结合哪些微信生态能力？',
+    expected: /订阅消息|微信云开发/,
+  },
   { question: '作品需要交哪些材料？', expected: /功能演示视频/ },
   { question: '什么时候能看到省赛评审意见？', expected: /2027年1月底/ },
-  { question: '省赛作品在哪里提交？', expected: /个人中心所报赛项|个人中心赛段/ },
-  { question: '可以做校园服务相关选题吗？', expected: /AI赋能校园生活|校园服务/ },
+  {
+    question: '省赛作品在哪里提交？',
+    expected: /个人中心所报赛项|个人中心赛段/,
+  },
+  {
+    question: '可以做校园服务相关选题吗？',
+    expected: /AI赋能校园生活|校园服务/,
+  },
   { question: '演示视频需要提供吗？', expected: /功能演示视频/ },
   { question: '宇宙飞船燃料型号是什么？' },
 ];

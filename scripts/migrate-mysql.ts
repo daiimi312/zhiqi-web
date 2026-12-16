@@ -107,7 +107,9 @@ try {
     ).map((row) => JSON.parse(row.body) as Workspace);
     // 按片段 ID 保存旧索引，文本不变时可以复用已有向量。
     const chunks = new Map<string, Chunk>();
-    for (const row of legacy.prepare('SELECT body FROM chunks').all() as { body: string }[]) {
+    for (const row of legacy.prepare('SELECT body FROM chunks').all() as {
+      body: string;
+    }[]) {
       // 把旧索引 JSON 还原为片段对象。
       const chunk = JSON.parse(row.body) as Chunk;
       // 同一 ID 只保留一条旧片段记录。
@@ -209,7 +211,9 @@ try {
       if (!manifest.workspaceIds.every((id) => count.some((row) => row.id === id)))
         throw new Error('迁移事项数量核对失败');
       // 只有数据和文件检查都通过后才写迁移完成标记。
-      await writeFile(path.join(backup, 'complete'), 'Migration verified\n', { mode: 0o600 });
+      await writeFile(path.join(backup, 'complete'), 'Migration verified\n', {
+        mode: 0o600,
+      });
       // 验证成功后移除旧版明文数据库及其侧文件，加密备份仍保留供维护恢复。
       for (const suffix of ['', '-wal', '-shm']) await rm(database + suffix, { force: true });
       console.log(

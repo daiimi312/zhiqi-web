@@ -98,12 +98,15 @@ export async function createInstallationAccount(
     const id = randomUUID();
     // 未绑定邮箱使用独立占位摘要，不占用真实邮箱，也不标记为已验证。
     await query(
-      'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password) VALUES (?,?,?,?,?,?)',
-      [id, username, contactHash(`unbound:${id}`), seal(''), 0, passwordHash],
+      'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password,created_at) VALUES (?,?,?,?,?,?,?)',
+      [id, username, contactHash(`unbound:${id}`), seal(''), 0, passwordHash, Date.now()],
     );
     // 管理员和服务配置在同一个事务提交，任一写入失败都不能留下半初始化站点。
     await writeSiteSetting('model', configuration);
-    await writeSiteSetting('installation', { ownerId: id, completedAt: Date.now() });
+    await writeSiteSetting('installation', {
+      ownerId: id,
+      completedAt: Date.now(),
+    });
     return id;
   });
 }
@@ -127,7 +130,10 @@ export async function assignSiteAdministrator(username: string) {
     if (existing && existing.ownerId !== String(user.id))
       throw new Error('网站已经指定了部署管理员');
     if (!existing)
-      await writeSiteSetting('installation', { ownerId: String(user.id), completedAt: Date.now() });
+      await writeSiteSetting('installation', {
+        ownerId: String(user.id),
+        completedAt: Date.now(),
+      });
     return String(user.id);
   });
 }

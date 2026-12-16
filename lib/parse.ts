@@ -30,7 +30,9 @@ async function parseTemporary(
                 },
                 {
                   type: 'image_url',
-                  image_url: { url: `data:${mime};base64,${data.toString('base64')}` },
+                  image_url: {
+                    url: `data:${mime};base64,${data.toString('base64')}`,
+                  },
                 },
               ],
             },

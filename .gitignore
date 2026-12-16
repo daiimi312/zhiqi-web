@@ -19,3 +19,6 @@ miniprogram/project.private.config.json
 # 桌面文件元数据与部署时生成的私密环境不提交。
 .DS_Store
 .env.docker
+
+# Next.js 开发时自动生成的本地文件，不属于源码。
+AGENTS.md

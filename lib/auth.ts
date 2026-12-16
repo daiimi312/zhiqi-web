@@ -21,6 +21,15 @@ import { modelSchema, verifyModel } from './model-settings.ts';
 import { query, transaction } from './store.ts';
 // 联系方式使用摘要查询、密文保存，会话令牌只保存摘要。
 import { contactHash, digest, seal } from './crypto.ts';
+import {
+  expirePendingTeachers,
+  lockAccountEmail,
+  requireSchoolEmail,
+  saveTeacherApplication,
+  teacherApplicationInput,
+  TeacherAuthError,
+} from './teacher-auth.ts';
+import { readJson } from './api-errors.ts';
 // 与前端共用密码长度，避免页面允许提交而接口拒绝。
 import {
   PASSWORD_MIN_LENGTH,
@@ -99,24 +108,58 @@ export async function verifyPassword(password: string, stored: string) {
   // 两边都是固定长度字节，使用常量时间比较，不逐字符提前返回。
   return timingSafeEqual(actual, Buffer.from(hash, 'hex'));
 }
-function cookieToken(request: Request) {
-  // 从 Cookie 列表中找出登录令牌，去掉名称后返回令牌本身。
-  return request.headers
+export function browserSessionToken(
+  request: Request,
+  name: 'zhiqi_session' | 'zhiqi_admin' = 'zhiqi_session',
+) {
+  const prefix = name + '=';
+  const token = request.headers
     .get('cookie')
     ?.split(';')
     .map((value) => value.trim())
-    .find((value) => value.startsWith('zhiqi_session='))
-    ?.slice(14);
+    .find((value) => value.startsWith(prefix))
+    ?.slice(prefix.length);
+  return token && /^[a-f\d]{64}$/.test(token) ? token : null;
 }
+
+export function sessionCookie(
+  request: Request,
+  name: 'zhiqi_session' | 'zhiqi_admin',
+  token: string,
+  maxAge: number,
+) {
+  const secure =
+    new URL(request.url).protocol === 'https:' ||
+    request.headers.get('x-forwarded-proto') === 'https';
+  return `${name}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
+}
+
+export async function revokeAdminBrowserSession(request: Request) {
+  const token = browserSessionToken(request, 'zhiqi_admin');
+  if (token) await query('DELETE FROM admin_sessions WHERE token=?', [digest(token)]);
+}
+
+export async function revokeBrowserSessions(request: Request) {
+  await transaction(async () => {
+    const normal = browserSessionToken(request);
+    if (normal) await query('DELETE FROM sessions WHERE token=?', [digest(normal)]);
+    await revokeAdminBrowserSession(request);
+  });
+}
+
+async function revokeUserSessions(userId: string) {
+  await query('DELETE FROM sessions WHERE user_id=?', [userId]);
+  await query('DELETE FROM admin_sessions WHERE user_id=?', [userId]);
+}
+
 /**
  * 从 HttpOnly Cookie 取得令牌，只查询其摘要和有效期。
  * 不接收客户端用户 ID；过期、无效或已注销的会话均返回 null。
  */
 export async function currentUser(request: Request) {
   // 身份只从服务器签发的会话 Cookie 获取，不接受请求体里的用户 ID。
-  const token = cookieToken(request);
-  // 不符合 64 位十六进制格式的令牌直接视为未登录。
-  if (!token || !/^[a-f\d]{64}$/.test(token)) return null;
+  const token = browserSessionToken(request);
+  if (!token) return null;
   // 数据库按令牌摘要查询，同时要求会话没有过期且账号仍然存在。
   const [user] = await query(
     'SELECT users.id, users.username, users.contact_verified FROM sessions JOIN users ON sessions.user_id=users.id WHERE sessions.token=? AND sessions.expires>?',
@@ -135,7 +178,7 @@ export async function currentUser(request: Request) {
  * 创建七天会话，浏览器保存随机令牌，数据库仅保存摘要。
  * 反向代理声明 HTTPS 时增加 Secure，SameSite=Strict 用于限制跨站携带 Cookie。
  */
-async function session(userId: string, request: Request) {
+export async function createUserSession(userId: string, request: Request) {
   // 浏览器持有 32 字节随机令牌，数据库只保存令牌摘要。
   const token = randomBytes(32).toString('hex');
   // 创建新会话前清理已经过期的会话记录。
@@ -146,12 +189,7 @@ async function session(userId: string, request: Request) {
     userId,
     Date.now() + 604800000,
   ]);
-  // 直接 HTTPS 或受信反向代理转发的 HTTPS 请求需要 Secure Cookie。
-  const secure =
-    new URL(request.url).protocol === 'https:' ||
-    request.headers.get('x-forwarded-proto') === 'https';
-  // HttpOnly 禁止页面脚本读取令牌，SameSite 限制跨站请求携带令牌。
-  return `zhiqi_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${secure ? '; Secure' : ''}`;
+  return sessionCookie(request, 'zhiqi_session', token, 604800);
 }
 /**
  * 按操作和联系方式等维度计数，过期后重新建立窗口。
@@ -172,6 +210,34 @@ export async function rateLimit(id: string, max: number, period: number) {
   const [row] = await query('SELECT count FROM rate_limits WHERE id=?', [key]);
   if (Number(row.count) > max) throw new AuthError('尝试次数较多，请稍后重试', 429);
 }
+export const loginSchema = z.object({
+  identifier: z.string().trim().min(1).max(254),
+  password: z.string().min(PASSWORD_MIN_LENGTH).max(EXISTING_PASSWORD_MAX_LENGTH),
+});
+
+export function limitPasswordAttempts(identifier: string) {
+  return rateLimit(`login:${identifier.toLowerCase()}`, 10, 300000);
+}
+
+// 登录调用方在事务内验证密码并签发会话，避免与改密交错。
+export async function verifyLoginCredentials({
+  identifier,
+  password,
+}: z.infer<typeof loginSchema>) {
+  const identity = identifier.toLowerCase();
+  const emailHash = contactHash(z.email().safeParse(identity).success ? identity : '');
+  const lock = process.env.DATABASE_URL ? ' FOR UPDATE' : '';
+  const [user] = await query(
+    `SELECT u.id,u.username,u.password FROM users u LEFT JOIN teacher_applications a ON a.user_id=u.id
+      WHERE u.username=? OR u.contact_hash=? OR a.school_email_hash=?
+      ORDER BY CASE WHEN u.username=? OR u.contact_hash=? THEN 0 ELSE 1 END,u.id LIMIT 1${lock}`,
+    [identity, emailHash, emailHash, identity, emailHash],
+  );
+  const valid = await verifyPassword(password, user ? String(user.password) : dummyHash);
+  if (!user || !valid) throw new AuthError('账号或密码不正确');
+  return { id: String(user.id), username: String(user.username) };
+}
+
 // 公开状态只返回是否填写了发信配置，服务商、账号和授权信息不进入响应。
 export const deliveryConfigured = async () => ({
   email: await mailConfigured(),
@@ -186,20 +252,69 @@ async function createUser(username: string, contact: string, password: string, v
   // 账号 ID 独立生成，不使用邮箱或用户名作为内部主键。
   const id = randomUUID();
   try {
+    await lockAccountEmail(contact);
     // 参数 password 已由上层计算为哈希，邮箱另外保存查询摘要和加密内容。
     await query(
-      'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password) VALUES (?,?,?,?,?,?)',
-      [id, username, contactHash(contact), seal(contact), verified ? 1 : 0, password],
+      'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password,created_at) VALUES (?,?,?,?,?,?,?)',
+      [id, username, contactHash(contact), seal(contact), verified ? 1 : 0, password, Date.now()],
     );
   } catch (error) {
     // 将两种数据库的唯一键冲突转换成同一条中文提示。
-    if (/UNIQUE|Duplicate entry/.test(String(error)))
+    if (error instanceof TeacherAuthError || /UNIQUE|Duplicate entry/.test(String(error)))
       throw new AuthError('用户名或联系方式已被注册', 409);
     // 非重复注册错误继续上抛，避免把数据库异常误报成账号冲突。
     throw error;
   }
   // 创建结果只包含账号 ID 和用户名，不附带凭据或初始业务资料。
   return { id, username };
+}
+
+async function consumeChallenge(
+  challengeId: string,
+  code: string,
+  contact: string,
+  purpose: 'register' | 'recover' | 'teacher-register',
+) {
+  const [challenge] = await query(
+    `SELECT * FROM challenges WHERE id=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
+    [challengeId],
+  );
+  const stored = Buffer.from(String(challenge?.code_hash ?? ''));
+  const expected = Buffer.from(contactHash(`${challengeId}:${code}`));
+  if (
+    !challenge ||
+    challenge.contact_hash !== contactHash(contact) ||
+    challenge.purpose !== purpose ||
+    Number(challenge.expires) <= Date.now() ||
+    stored.length !== expected.length ||
+    !timingSafeEqual(stored, expected)
+  )
+    throw new AuthError('验证码不正确或已过期', 400);
+  await query('DELETE FROM challenges WHERE id=?', [challengeId]);
+}
+
+export async function applyForTeacher(request: Request, userId: string) {
+  await expirePendingTeachers(Date.now(), userId);
+  const input = teacherApplicationInput.parse(await readJson(request));
+  const schoolEmail = requireSchoolEmail(normalizeEmail(input.contact));
+  await rateLimit(`verify:${input.challengeId}`, 5, 600000);
+  return transaction(async () => {
+    const [account] = await query(
+      `SELECT id FROM users WHERE id=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
+      [userId],
+    );
+    if (!account) throw new AuthError();
+    return saveTeacherApplication(
+      userId,
+      {
+        schoolEmail,
+        realName: input.realName,
+        department: input.department,
+        employeeNo: input.employeeNo,
+      },
+      () => consumeChallenge(input.challengeId, input.code, schoolEmail, 'teacher-register'),
+    );
+  });
 }
 /**
  * 处理注册、登录、修改密码和邮箱找回。
@@ -208,17 +323,20 @@ async function createUser(username: string, contact: string, password: string, v
  */
 export async function handleAuth(request: Request, action: string) {
   // 账号接口不允许缓存响应，需要登录时通过响应头写入 Cookie。
-  const reply = (body: unknown, cookie?: string) =>
+  const reply = (body: unknown, cookie?: string, status = 200) =>
     Response.json(body, {
-      headers: { 'Cache-Control': 'no-store', ...(cookie ? { 'Set-Cookie': cookie } : {}) },
+      status,
+      headers: {
+        'Cache-Control': 'no-store',
+        ...(cookie ? { 'Set-Cookie': cookie } : {}),
+      },
     });
   if (action === 'logout') {
-    // 退出只撤销当前令牌，不使用客户端指定的账号信息。
-    const token = cookieToken(request);
-    // 数据库删除令牌摘要，当前令牌之后无法继续访问资料。
-    if (token) await query('DELETE FROM sessions WHERE token=?', [digest(token)]);
-    // 同时让浏览器立刻清除 Cookie。
-    return reply({ ok: true }, 'zhiqi_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
+    await revokeBrowserSessions(request);
+    const response = reply({ ok: true }, sessionCookie(request, 'zhiqi_session', '', 0));
+    if (browserSessionToken(request, 'zhiqi_admin'))
+      response.headers.append('Set-Cookie', sessionCookie(request, 'zhiqi_admin', '', 0));
+    return response;
   }
   // 只接收下面列出的账号操作，未知路径不进入后续校验流程。
   if (
@@ -226,6 +344,7 @@ export async function handleAuth(request: Request, action: string) {
       'login',
       'code',
       'register',
+      'register-teacher',
       'reset-password',
       'recover-username',
       'change-password',
@@ -238,7 +357,7 @@ export async function handleAuth(request: Request, action: string) {
   // 同一来源五分钟内最多处理四十次认证请求。
   await rateLimit(`auth:${ip}`, 40, 300000);
   // 读取 JSON 请求体，后续按不同操作校验所需字段。
-  const body = await request.json();
+  const body = await readJson(request);
   if (action === 'setup') {
     // 已有站点关闭初始化；外部访问者不能用这个接口再创建免邮箱账号。
     if (!(await installationRequired())) throw new AuthError('网站已初始化，请直接登录', 409);
@@ -267,42 +386,27 @@ export async function handleAuth(request: Request, action: string) {
     );
     if (!id) throw new AuthError('网站已初始化，请直接登录', 409);
     // 首个账号可以先不绑定邮箱，创建后签发正常的登录会话。
-    return reply({ username: input.username, message: '初始化完成' }, await session(id, request));
+    return reply(
+      { username: input.username, message: '初始化完成' },
+      await createUserSession(id, request),
+    );
   }
   if (action === 'login') {
-    // 登录允许输入用户名或邮箱，密码长度兼容旧账号。
-    const { identifier, password } = z
-      .object({
-        identifier: z.string().trim().min(1).max(254),
-        password: z.string().min(PASSWORD_MIN_LENGTH).max(EXISTING_PASSWORD_MAX_LENGTH),
-      })
-      .parse(body);
-    // 除来源限流外，同一账号标识五分钟最多尝试十次登录。
-    await rateLimit(`login:${identifier.toLowerCase()}`, 10, 300000);
-    // 只有邮箱参与联系方式摘要匹配，其余输入仅作为用户名查询。
-    let contact = '';
-    try {
-      // 输入符合邮箱格式时，额外启用邮箱摘要匹配。
-      contact = normalizeEmail(identifier);
-    } catch {
-      /* 用户名登录。 */
-    }
-    // 在同一事务中查找账号、验证密码并创建会话。
+    const credentials = loginSchema.parse(body);
+    await limitPasswordAttempts(credentials.identifier);
     const result = await transaction(async () => {
-      // MySQL 查询时加行锁，SQLite 使用事务本身的串行写入约束。
-      const [user] = await query(
-        `SELECT * FROM users WHERE username=? OR contact_hash=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
-        [identifier.toLowerCase(), contactHash(contact)],
-      );
-      // 未查到账号时也计算占位哈希，避免直接跳过密码计算。
-      const valid = await verifyPassword(password, user ? String(user.password) : dummyHash);
-      // 账号不存在与密码错误共用同一提示，不暴露账号是否注册。
-      if (!user || !valid) throw new AuthError('账号或密码不正确');
-      // 验证成功后才签发绑定此账号的新会话。
-      return { username: user.username, cookie: await session(String(user.id), request) };
+      const user = await verifyLoginCredentials(credentials);
+      await expirePendingTeachers(Date.now(), user.id);
+      await revokeAdminBrowserSession(request);
+      return {
+        username: user.username,
+        cookie: await createUserSession(user.id, request),
+      };
     });
-    // 前端收到用户名和会话 Cookie 后进入工作台。
-    return reply({ username: result.username }, result.cookie);
+    const response = reply({ username: result.username }, result.cookie);
+    if (browserSessionToken(request, 'zhiqi_admin'))
+      response.headers.append('Set-Cookie', sessionCookie(request, 'zhiqi_admin', '', 0));
+    return response;
   }
   if (action === 'change-password') {
     // 修改密码要求已有有效会话，不能仅凭请求中的账号名称操作。
@@ -331,9 +435,9 @@ export async function handleAuth(request: Request, action: string) {
       // 数据库只保存新哈希，不保存原密码或新密码明文。
       await query('UPDATE users SET password=? WHERE id=?', [hashed, user.id]);
       // 撤销该账号的全部旧会话，使其他设备退出登录。
-      await query('DELETE FROM sessions WHERE user_id=?', [user.id]);
+      await revokeUserSessions(user.id);
       // 为当前请求重新创建会话，当前设备可以继续使用。
-      return session(user.id, request);
+      return createUserSession(user.id, request);
     });
     // 用新 Cookie 替换当前设备的旧令牌。
     return reply({ message: '密码已更新，其他设备已退出登录' }, cookie);
@@ -341,12 +445,16 @@ export async function handleAuth(request: Request, action: string) {
   if (action === 'code') {
     // 验证码请求只接收邮箱和用途，不接受客户端指定验证码。
     const input = z
-      .object({ contact: z.string().max(254), purpose: z.enum(['register', 'recover']) })
+      .object({
+        contact: z.string().max(254),
+        purpose: z.enum(['register', 'recover', 'teacher-register']),
+      })
       .parse(body);
     // 发信前先标准化邮箱，后续查询和限流都使用此值。
     const contact = normalizeEmail(input.contact);
+    if (input.purpose === 'teacher-register') requireSchoolEmail(contact);
     // 首次部署尚未完成时，不允许普通注册抢先占用空站点。
-    if (input.purpose === 'register' && (await installationRequired()))
+    if (input.purpose !== 'recover' && (await installationRequired()))
       throw new AuthError('请先完成网站初始化', 409);
     // 发信未配置时明确报错，不生成可被误认为已发送的验证码。
     if (!(await deliveryConfigured()).email)
@@ -361,7 +469,7 @@ export async function handleAuth(request: Request, action: string) {
     const code = String(randomInt(100000, 1000000));
     // 找回流程只向已注册邮箱发信，注册流程允许验证新邮箱。
     const [user] = await query('SELECT id FROM users WHERE contact_hash=?', [contactHash(contact)]);
-    if (input.purpose === 'register' || user) {
+    if (input.purpose !== 'recover' || user) {
       // 验证码绑定邮箱、用途和挑战 ID，有效期十分钟，只保存摘要。
       await query(
         'INSERT INTO challenges (id,contact_hash,purpose,code_hash,expires) VALUES (?,?,?,?,?)',
@@ -387,7 +495,36 @@ export async function handleAuth(request: Request, action: string) {
       }
     }
     // 找回邮箱不存在时仍返回相同格式，防止通过接口枚举注册邮箱。
-    return reply({ challengeId: id, message: '如该邮箱可用于此操作，验证码将发送至邮箱。' });
+    return reply({
+      challengeId: id,
+      message: '如该邮箱可用于此操作，验证码将发送至邮箱。',
+    });
+  }
+  if (action === 'register-teacher') {
+    const input = teacherApplicationInput
+      .extend({ username: usernameSchema, password: passwordSchema })
+      .parse(body);
+    const schoolEmail = requireSchoolEmail(normalizeEmail(input.contact));
+    if (await installationRequired()) throw new AuthError('请先完成网站初始化', 409);
+    await rateLimit(`verify:${input.challengeId}`, 5, 600000);
+    const password = await hashPassword(input.password);
+    const result = await transaction(async () => {
+      await consumeChallenge(input.challengeId, input.code, schoolEmail, 'teacher-register');
+      const user = await createUser(input.username, schoolEmail, password, true);
+      const application = await saveTeacherApplication(user.id, {
+        schoolEmail,
+        realName: input.realName,
+        department: input.department,
+        employeeNo: input.employeeNo,
+      });
+      return {
+        username: user.username,
+        ...application,
+        cookie: await createUserSession(user.id, request),
+      };
+    });
+    const { cookie, ...view } = result;
+    return reply(view, cookie, 201);
   }
   // 注册、重置密码和找回用户名共用验证字段，具体必填条件在下面分别处理。
   const input = z
@@ -415,9 +552,9 @@ export async function handleAuth(request: Request, action: string) {
   if (action === 'register' && !(await deliveryConfigured()).email && unverifiedRegistration()) {
     // 邮件暂未开通时允许基础注册，但不把联系方式标为已验证；找回流程仍必须验证。
     // 开发环境创建的账号保留未验证标记。
-    const user = await createUser(username, contact, hashed, false);
+    const user = await transaction(() => createUser(username, contact, hashed, false));
     // 注册成功后签发会话，但不赋予已验证邮箱状态。
-    return reply({ username: user.username }, await session(user.id, request));
+    return reply({ username: user.username }, await createUserSession(user.id, request));
   }
   // 正常注册和所有找回操作都必须提交挑战 ID 及六位验证码。
   if (!input.challengeId || !input.code) throw new AuthError('请先获取并填写验证码', 400);
@@ -427,25 +564,7 @@ export async function handleAuth(request: Request, action: string) {
   const purpose = action === 'register' ? 'register' : 'recover';
   // 消费验证码与账号变更在同一事务内完成，失败时一起回滚。
   const result = await transaction(async () => {
-    // 锁定验证码并在同一事务中消费，防止并发请求重复使用同一验证码。
-    const [challenge] = await query(
-      `SELECT * FROM challenges WHERE id=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
-      [input.challengeId!],
-    );
-    // 同时核对记录存在、邮箱相同、用途相同、未过期和摘要匹配。
-    if (
-      !challenge ||
-      String(challenge.contact_hash) !== contactHash(contact) ||
-      challenge.purpose !== purpose ||
-      Number(challenge.expires) <= Date.now() ||
-      !timingSafeEqual(
-        Buffer.from(String(challenge.code_hash)),
-        Buffer.from(contactHash(`${input.challengeId}:${input.code}`)),
-      )
-    )
-      throw new AuthError('验证码不正确或已过期', 400);
-    // 验证成功后立刻消费记录，同一验证码不能再次使用。
-    await query('DELETE FROM challenges WHERE id=?', [input.challengeId!]);
+    await consumeChallenge(input.challengeId!, input.code!, contact, purpose);
     // 注册分支创建已验证邮箱的账号，仍不生成示例事项。
     if (action === 'register') return createUser(username, contact, hashed, true);
     // 找回操作只查询刚刚完成邮箱验证的账号。
@@ -461,7 +580,7 @@ export async function handleAuth(request: Request, action: string) {
       // 将通过长度校验的新密码哈希写入当前账号。
       await query('UPDATE users SET password=? WHERE id=?', [hashed, String(user.id)]);
       // 重置密码后撤销全部旧会话，要求各设备使用新密码重新登录。
-      await query('DELETE FROM sessions WHERE user_id=?', [String(user.id)]);
+      await revokeUserSessions(String(user.id));
     }
     // 事务只返回账号标识，验证码和密码哈希都不会传到浏览器。
     return { id: String(user.id), username: String(user.username) };
@@ -472,6 +591,6 @@ export async function handleAuth(request: Request, action: string) {
       username: result.username,
       message: action === 'recover-username' ? `你的用户名是：${result.username}` : '操作成功',
     },
-    action === 'register' ? await session(result.id, request) : undefined,
+    action === 'register' ? await createUserSession(result.id, request) : undefined,
   );
 }

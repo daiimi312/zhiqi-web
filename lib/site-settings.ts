@@ -1,7 +1,7 @@
 // 站点配置由服务端读写，不能将整个配置对象返回给浏览器。
 import { query } from './store.ts';
 // 授权码和令牌同其他敏感资料一样加密落库。
-import { seal, unseal } from './crypto.ts';
+import { seal, decodeStored } from './crypto.ts';
 
 /** 读取固定名称的配置；权限由调用方在进入配置接口前校验。 */
 export async function readSiteSetting<T>(
@@ -10,7 +10,7 @@ export async function readSiteSetting<T>(
   // 配置名称由服务端固定，不接收页面任意指定的记录名。
   const [row] = await query('SELECT body FROM site_settings WHERE id=?', [id]);
   // 没有站点级配置时允许调用方继续使用原有环境配置。
-  return row ? (JSON.parse(unseal(String(row.body)).toString()) as T) : undefined;
+  return row ? decodeStored<T>(row.body) : undefined;
 }
 
 /** 使用参数绑定和数据库原子写入更新一份加密配置。 */

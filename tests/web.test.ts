@@ -56,7 +56,10 @@ function network(fixtures: Fixture[], addresses = [{ address: '8.8.8.8', family:
         }
         const response = Readable.from([fixture.body ?? html]) as IncomingMessage;
         response.statusCode = fixture.status ?? 200;
-        response.headers = { 'content-type': 'text/html; charset=utf-8', ...fixture.headers };
+        response.headers = {
+          'content-type': 'text/html; charset=utf-8',
+          ...fixture.headers,
+        };
         callback(response);
       });
     return request;
@@ -144,7 +147,10 @@ test('public redirects preserve the final URL and pin the checked address for th
 test('redirects to private IPs are rejected before any second connection', async (t) => {
   t.after(() => mock.restoreAll());
   const calls = network([
-    { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } },
+    {
+      status: 302,
+      headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+    },
   ]);
   await assert.rejects(readWebPage('https://school.example/'), /不支持本机或内网/);
   assert.equal(calls.length, 1);
@@ -161,6 +167,79 @@ test('DNS results with any private address are rejected before connecting', asyn
   );
   await assert.rejects(readWebPage('https://school.example/'), /不支持本机或内网/);
   assert.equal(calls.length, 0);
+});
+
+test('fake-IP DNS answers are validated through DoH and original hostname uses the local proxy route', async (t) => {
+  t.after(() => mock.restoreAll());
+  const calls = network([{ body: html }], [{ address: '198.18.1.26', family: 4 }]);
+  let dohCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (input: unknown, options: RequestInit) => {
+    dohCalls++;
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.credentials, 'omit');
+    return Response.json(
+      new URL(String(input)).searchParams.get('type') === 'A'
+        ? { Answer: [{ data: '223.5.179.239' }] }
+        : { Answer: [] },
+    );
+  });
+  const result = await readWebPage('https://school.example/');
+  assert.ok(result.text.includes(notice));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url.hostname, 'school.example');
+  assert.equal(calls[0].options.lookup, undefined);
+  assert.equal(dohCalls, 2);
+});
+
+test('fake-IP DNS answers resolving to private addresses fail closed', async (t) => {
+  t.after(() => mock.restoreAll());
+  const calls = network([], [{ address: '198.18.1.26', family: 4 }]);
+  t.mock.method(globalThis, 'fetch', async (input: unknown) =>
+    Response.json(
+      new URL(String(input)).searchParams.get('type') === 'A'
+        ? { Answer: [{ data: '10.0.0.7' }] }
+        : { Answer: [] },
+    ),
+  );
+  await assert.rejects(readWebPage('https://school.example/'), /无法通过可信公共 DNS/);
+  assert.equal(calls.length, 0);
+});
+
+test('mixed fake-IP and real system DNS answers are rejected without DoH fallback', async (t) => {
+  t.after(() => mock.restoreAll());
+  const calls = network(
+    [],
+    [
+      { address: '198.18.1.26', family: 4 },
+      { address: '10.1.2.3', family: 4 },
+    ],
+  );
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('DoH must not weaken a mixed answer');
+  });
+  await assert.rejects(readWebPage('https://school.example/'), /不支持本机或内网/);
+  assert.equal(calls.length, 0);
+});
+
+test('fake-IP DNS is revalidated for every redirect destination', async (t) => {
+  t.after(() => mock.restoreAll());
+  const calls = network(
+    [{ status: 302, headers: { location: 'https://target.example/notice' } }, { body: html }],
+    [{ address: '198.18.1.26', family: 4 }],
+  );
+  const dohHosts: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: unknown) => {
+    const query = new URL(String(input));
+    dohHosts.push(query.searchParams.get('name') || '');
+    return Response.json(
+      query.searchParams.get('type') === 'A'
+        ? { Answer: [{ data: '223.5.179.239' }] }
+        : { Answer: [] },
+    );
+  });
+  await readWebPage('https://school.example/');
+  assert.equal(calls.length, 2);
+  assert.deepEqual([...new Set(dohHosts)], ['school.example', 'target.example']);
 });
 
 test('downloads decompress text and enforce type, size and redirect limits', async (t) => {
@@ -191,7 +270,10 @@ test('Boxuegu dynamic notice pages use the verified public content endpoint and 
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         code: 200,
-        data: { name: 'AI小程序挑战赛', detailContent: `<article>${notice}</article>` },
+        data: {
+          name: 'AI小程序挑战赛',
+          detailContent: `<article>${notice}</article>`,
+        },
       }),
     },
   ]);
@@ -206,7 +288,11 @@ test('Boxuegu dynamic notice pages use the verified public content endpoint and 
 test('unreachable web hosts provide a retryable network code without blaming public access', async (t) => {
   t.after(() => mock.restoreAll());
   network([
-    { error: Object.assign(new Error('private network diagnostics'), { code: 'EHOSTUNREACH' }) },
+    {
+      error: Object.assign(new Error('private network diagnostics'), {
+        code: 'EHOSTUNREACH',
+      }),
+    },
   ]);
   await assert.rejects(
     readWebPage('https://www.boxuegu.com/matchTrack/detail/?id=10037'),
@@ -253,7 +339,11 @@ test('browser fallback fetches only the fixed public track endpoint and never tr
 
 test('browser snapshots reject foreign track IDs, arbitrary hosts, oversized content and extra fields', () => {
   const source = 'https://www.boxuegu.com/matchTrack/detail/?id=10037';
-  const snapshot = { trackId: '10037', title: '公开通知', html: `<p>${notice}</p>` };
+  const snapshot = {
+    trackId: '10037',
+    title: '公开通知',
+    html: `<p>${notice}</p>`,
+  };
   assert.throws(
     () => readBrowserWebPage(source, JSON.stringify({ ...snapshot, trackId: '10038' })),
     /不匹配/,
@@ -283,7 +373,10 @@ test('browser snapshots reject foreign track IDs, arbitrary hosts, oversized con
 test('browser responses must match the requested track and retain the 4 MiB download limit', async (t) => {
   const source = 'https://www.boxuegu.com/matchTrack/detail/?id=10037';
   t.mock.method(globalThis, 'fetch', async () =>
-    Response.json({ code: 200, data: { id: 10038, name: '其他赛道', detailContent: notice } }),
+    Response.json({
+      code: 200,
+      data: { id: 10038, name: '其他赛道', detailContent: notice },
+    }),
   );
   await assert.rejects(readBrowserSnapshot(source), /不匹配/);
   t.mock.method(globalThis, 'fetch', async () => new Response('x'.repeat(4 * 1024 * 1024 + 1)));
@@ -292,4 +385,27 @@ test('browser responses must match the requested track and retain the 4 MiB down
     throw new TypeError('Failed to fetch');
   });
   await assert.rejects(readBrowserSnapshot(source), /浏览器也未能读取/);
+});
+
+test('Boxuegu matchProcess reports that anonymous reading is unavailable when the public endpoint has no notice', async (t) => {
+  t.after(() => mock.restoreAll());
+  const calls = network([
+    {
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 400, message: '该赛道报名已结束' }),
+    },
+  ]);
+  await assert.rejects(
+    readWebPage('https://xuexi.boxuegu.com/matchProcess/?id=185275'),
+    (error) => {
+      assert.ok(error instanceof WebReadError);
+      assert.equal(error.code, 'BOXUEGU_LOGIN_REQUIRED');
+      assert.match(error.message, /传智杯参赛流程页面/);
+      return true;
+    },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url.hostname, 'gateway.boxuegu.com');
+  assert.equal(calls[0].url.pathname, '/portal-marketing/competition/track/detail');
+  assert.equal(calls[0].url.searchParams.get('id'), '185275');
 });

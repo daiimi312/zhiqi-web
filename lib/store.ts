@@ -1,17 +1,20 @@
 import { unlink } from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 import path from 'node:path';
-import { dataDir, seal, unseal } from './crypto.ts';
+import { dataDir, seal, decodeStored } from './crypto.ts';
+import { StoredDataError } from './api-errors.ts';
 import type { Workspace, Chunk, PersonalProfile } from './types.ts';
 export { dataDir };
 // 开发热更新时保留连接池、SQLite 句柄和建表状态，避免重复建立连接。
 const globals = globalThis as unknown as {
   zhiqiPool?: Pool;
   zhiqiLocal?: DatabaseSync;
-  zhiqiReady?: Promise<void>;
+  zhiqiReady?: { version: number; promise: Promise<void> };
 };
+const schemaVersion = 5;
 // 为当前异步事务保存专用 MySQL 连接，不与并发请求共用事务状态。
 const connection = new AsyncLocalStorage<PoolConnection>();
 // 为当前异步请求保存已登录用户 ID，后续资料查询都从这里取归属。
@@ -30,6 +33,10 @@ function ownerId() {
   // 返回已验证的归属 ID，供带 owner_id 条件的查询使用。
   return id;
 }
+/** Expose the authenticated request owner to adjacent data stores without accepting a client ID. */
+export function currentOwnerId() {
+  return ownerId();
+}
 // 配置数据库连接地址时使用 MySQL，否则只允许开发环境使用 SQLite。
 const useMysql = () => Boolean(process.env.DATABASE_URL);
 function pool() {
@@ -38,7 +45,12 @@ function pool() {
     uri: process.env.DATABASE_URL!,
     connectionLimit: 10,
     ...(process.env.MYSQL_SSL_CA
-      ? { ssl: { ca: process.env.MYSQL_SSL_CA.replace(/\\n/g, '\n'), rejectUnauthorized: true } }
+      ? {
+          ssl: {
+            ca: process.env.MYSQL_SSL_CA.replace(/\\n/g, '\n'),
+            rejectUnauthorized: true,
+          },
+        }
       : {}),
   }));
 }
@@ -83,8 +95,12 @@ async function raw(
 async function init() {
   // 集中声明账号、会话、验证码、限流、事项、索引和个人条件七张表。
   const statements = [
-    'CREATE TABLE IF NOT EXISTS users (id VARCHAR(36) PRIMARY KEY, username VARCHAR(40) NOT NULL UNIQUE, contact_hash VARCHAR(64) NOT NULL UNIQUE, contact TEXT NOT NULL, contact_verified INTEGER NOT NULL DEFAULT 0, password TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS users (id VARCHAR(36) PRIMARY KEY, username VARCHAR(40) NOT NULL UNIQUE, contact_hash VARCHAR(64) NOT NULL UNIQUE, contact TEXT NOT NULL, contact_verified INTEGER NOT NULL DEFAULT 0, password TEXT NOT NULL, created_at BIGINT)',
+    `CREATE TABLE IF NOT EXISTS teacher_applications (user_id VARCHAR(36) PRIMARY KEY, teacher_status VARCHAR(16) NOT NULL, school_email_hash VARCHAR(64) UNIQUE, profile LONGTEXT, submitted_at BIGINT, review_deadline BIGINT, reviewed_at BIGINT, reviewed_by VARCHAR(36), reject_reason LONGTEXT${useMysql() ? ', INDEX teacher_expiry (teacher_status,review_deadline), INDEX teacher_review_queue (submitted_at,user_id)' : ''})`,
+    'CREATE TABLE IF NOT EXISTS account_email_locks (contact_hash VARCHAR(64) PRIMARY KEY)',
+    'CREATE TABLE IF NOT EXISTS schema_migrations (id VARCHAR(64) PRIMARY KEY)',
     `CREATE TABLE IF NOT EXISTS sessions (token VARCHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, expires BIGINT NOT NULL${useMysql() ? ', INDEX session_user (user_id), INDEX session_expiry (expires)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS admin_sessions (token VARCHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, expires BIGINT NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX admin_session_user (user_id), INDEX admin_session_expiry (expires)' : ''})`,
     'CREATE TABLE IF NOT EXISTS challenges (id VARCHAR(36) PRIMARY KEY, contact_hash VARCHAR(64) NOT NULL, purpose VARCHAR(20) NOT NULL, code_hash VARCHAR(64) NOT NULL, expires BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)',
     'CREATE TABLE IF NOT EXISTS rate_limits (id VARCHAR(64) PRIMARY KEY, count INTEGER NOT NULL, expires BIGINT NOT NULL)',
     `CREATE TABLE IF NOT EXISTS user_workspaces (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, body LONGTEXT NOT NULL${useMysql() ? ', INDEX workspace_owner (owner_id)' : ''})`,
@@ -94,22 +110,116 @@ async function init() {
     'CREATE TABLE IF NOT EXISTS import_jobs (id VARCHAR(64) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, state VARCHAR(16) NOT NULL, error TEXT NOT NULL, updated_at BIGINT NOT NULL)',
     // 站点配置与个人业务资料分开保存，配置正文使用相同的数据密钥加密。
     'CREATE TABLE IF NOT EXISTS site_settings (id VARCHAR(40) PRIMARY KEY, body LONGTEXT NOT NULL)',
+    `CREATE TABLE IF NOT EXISTS verification_reports (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, document_id VARCHAR(128) NOT NULL, body LONGTEXT NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX verification_scope (owner_id,workspace_id,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS materials (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, field_id VARCHAR(36) NOT NULL, body LONGTEXT NOT NULL, updated_at BIGINT NOT NULL, UNIQUE (owner_id,workspace_id,field_id)${useMysql() ? ', INDEX material_scope (owner_id,workspace_id,updated_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS classes (id VARCHAR(36) PRIMARY KEY, teacher_id VARCHAR(36) NOT NULL, name VARCHAR(120) NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX class_teacher (teacher_id,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS class_members (id VARCHAR(36) PRIMARY KEY, class_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, role VARCHAR(16) NOT NULL, real_name LONGTEXT NOT NULL, student_number LONGTEXT, student_number_hash VARCHAR(64), joined_at BIGINT NOT NULL, UNIQUE (class_id,user_id), UNIQUE (class_id,student_number_hash)${useMysql() ? ', INDEX class_roster (class_id,role,joined_at), INDEX class_user (user_id,class_id)' : ''})`,
+    // 新业务以比赛和队伍为单位；旧班级表仅供兼容迁移，不作为新接口的授权来源。
+    `CREATE TABLE IF NOT EXISTS competitions (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, name VARCHAR(120) NOT NULL, description TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL${useMysql() ? ', INDEX competition_owner (owner_id,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS competition_collaborators (competition_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, invited_by VARCHAR(36) NOT NULL, joined_at BIGINT NOT NULL, PRIMARY KEY (competition_id,user_id))`,
+    `CREATE TABLE IF NOT EXISTS teams (id VARCHAR(36) PRIMARY KEY, name VARCHAR(120) NOT NULL, created_by VARCHAR(36) NOT NULL, created_at BIGINT NOT NULL, dissolved_at BIGINT${useMysql() ? ', INDEX team_creator (created_by,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS team_members (id VARCHAR(36) PRIMARY KEY, team_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, role VARCHAR(16) NOT NULL, real_name LONGTEXT NOT NULL, student_number LONGTEXT, student_number_hash VARCHAR(64), joined_at BIGINT NOT NULL, UNIQUE (team_id,user_id), UNIQUE (team_id,student_number_hash)${useMysql() ? ', INDEX team_roster (team_id,role,joined_at), INDEX team_user (user_id,team_id)' : ''})`,
+    'CREATE TABLE IF NOT EXISTS team_workspaces (team_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL UNIQUE, linked_by VARCHAR(36) NOT NULL, linked_at BIGINT NOT NULL, PRIMARY KEY(team_id,workspace_id))',
+    'CREATE TABLE IF NOT EXISTS dissolved_team_personal_workspaces (workspace_id VARCHAR(36) PRIMARY KEY)',
+    `CREATE TABLE IF NOT EXISTS team_teachers (team_id VARCHAR(36) NOT NULL, teacher_user_id VARCHAR(36) NOT NULL, added_by VARCHAR(36) NOT NULL, added_at BIGINT NOT NULL, PRIMARY KEY(team_id,teacher_user_id)${useMysql() ? ', INDEX advised_teacher (teacher_user_id,added_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS competition_teams (id VARCHAR(36) PRIMARY KEY, competition_id VARCHAR(36) NOT NULL, team_id VARCHAR(36) NOT NULL, status VARCHAR(16) NOT NULL, joined_at BIGINT NOT NULL, UNIQUE (competition_id,team_id)${useMysql() ? ', INDEX competition_team_scope (competition_id,status,joined_at), INDEX team_competitions (team_id,competition_id)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS competition_notices (notice_id VARCHAR(36) PRIMARY KEY, competition_id VARCHAR(36) NOT NULL, title VARCHAR(200) NOT NULL, due_at BIGINT, require_pack INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL${useMysql() ? ', INDEX competition_notice_scope (competition_id,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS competition_notice_bodies (notice_id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS competition_notice_templates (id VARCHAR(36) PRIMARY KEY, competition_id VARCHAR(36) NOT NULL, name VARCHAR(160) NOT NULL, body LONGTEXT NOT NULL, created_by VARCHAR(36) NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX competition_template_scope (competition_id,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS legacy_class_migrations (class_id VARCHAR(36) NOT NULL, student_user_id VARCHAR(36) NOT NULL, competition_id VARCHAR(36) NOT NULL, team_id VARCHAR(36) NOT NULL, migrated_at BIGINT NOT NULL, PRIMARY KEY (class_id,student_user_id))`,
+    `CREATE TABLE IF NOT EXISTS legacy_class_competitions (class_id VARCHAR(36) PRIMARY KEY, competition_id VARCHAR(36) NOT NULL UNIQUE, migrated_at BIGINT NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS team_notice_claims (notice_id VARCHAR(36) NOT NULL, team_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, claimed_by VARCHAR(36) NOT NULL, claimed_at BIGINT NOT NULL, PRIMARY KEY (notice_id,team_id), UNIQUE (workspace_id)${useMysql() ? ', INDEX team_notice_claim_time (team_id,claimed_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS team_notice_receipts (notice_id VARCHAR(36) NOT NULL, team_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, read_at BIGINT, confirmed_at BIGINT, PRIMARY KEY (notice_id,team_id,user_id))`,
+    `CREATE TABLE IF NOT EXISTS invitations (id VARCHAR(36) PRIMARY KEY, scope_type VARCHAR(16) NOT NULL, scope_id VARCHAR(36) NOT NULL, role VARCHAR(16) NOT NULL, code_hash VARCHAR(64) NOT NULL UNIQUE, created_by VARCHAR(36) NOT NULL, expires_at BIGINT NOT NULL, max_uses INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0, created_at BIGINT NOT NULL${useMysql() ? ', INDEX invite_scope (scope_type,scope_id,expires_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS teacher_notices (id VARCHAR(36) PRIMARY KEY, class_id VARCHAR(36) NOT NULL, teacher_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, body LONGTEXT NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX teacher_notice_scope (class_id,teacher_id,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS notice_collaborators (notice_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, invited_by VARCHAR(36) NOT NULL, joined_at BIGINT NOT NULL, PRIMARY KEY (notice_id,user_id))`,
+    `CREATE TABLE IF NOT EXISTS notice_templates (id VARCHAR(36) PRIMARY KEY, class_id VARCHAR(36) NOT NULL, teacher_id VARCHAR(36) NOT NULL, name VARCHAR(160) NOT NULL, body LONGTEXT NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX template_scope (class_id,teacher_id,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS notice_claims (notice_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, claimed_at BIGINT NOT NULL, PRIMARY KEY (notice_id,user_id), UNIQUE (workspace_id)${useMysql() ? ', INDEX notice_claim_user (user_id,claimed_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS notice_receipts (notice_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, read_at BIGINT, confirmed_at BIGINT, PRIMARY KEY (notice_id,user_id))`,
+    `CREATE TABLE IF NOT EXISTS workspace_members (id VARCHAR(36) PRIMARY KEY, workspace_id VARCHAR(36) NOT NULL, owner_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, role VARCHAR(16) NOT NULL, display_name TEXT NOT NULL, joined_at BIGINT NOT NULL, UNIQUE (workspace_id,user_id)${useMysql() ? ', INDEX workspace_member_scope (workspace_id,owner_id,user_id)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS packs (id VARCHAR(36) PRIMARY KEY, workspace_id VARCHAR(36) NOT NULL, owner_id VARCHAR(36) NOT NULL, status VARCHAR(16) NOT NULL, version INTEGER NOT NULL, body LONGTEXT NOT NULL, submitted_version INTEGER, submitted_at BIGINT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL${useMysql() ? ', INDEX pack_scope (workspace_id,owner_id,status)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS pack_versions (pack_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, owner_id VARCHAR(36) NOT NULL, version INTEGER NOT NULL, state VARCHAR(16) NOT NULL, body LONGTEXT NOT NULL, actor_id VARCHAR(36) NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY (pack_id,version)${useMysql() ? ', INDEX pack_version_scope (workspace_id,owner_id,state)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS pack_exports (id VARCHAR(36) PRIMARY KEY, pack_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, owner_id VARCHAR(36) NOT NULL, version INTEGER NOT NULL, storage_name VARCHAR(180) NOT NULL, created_by VARCHAR(36) NOT NULL, created_at BIGINT NOT NULL, UNIQUE (pack_id,version))`,
+    `CREATE TABLE IF NOT EXISTS pack_annotations (id VARCHAR(36) PRIMARY KEY, pack_id VARCHAR(36) NOT NULL, workspace_id VARCHAR(36) NOT NULL, owner_id VARCHAR(36) NOT NULL, version INTEGER NOT NULL, author_id VARCHAR(36) NOT NULL, author_role VARCHAR(16) NOT NULL, body LONGTEXT NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX annotation_scope (pack_id,version,created_at)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS audit_events (id VARCHAR(36) PRIMARY KEY, actor_id VARCHAR(36) NOT NULL, scope_type VARCHAR(24) NOT NULL, scope_id VARCHAR(36) NOT NULL, action VARCHAR(40) NOT NULL, created_at BIGINT NOT NULL${useMysql() ? ', INDEX audit_scope (scope_type,scope_id,created_at)' : ''})`,
   ];
   // 依次建立缺失的表，已有表和已有业务数据保持原样。
   for (const sql of statements) await raw(sql);
+  if (!useMysql()) {
+    await raw('CREATE INDEX IF NOT EXISTS admin_session_user ON admin_sessions (user_id)');
+    await raw('CREATE INDEX IF NOT EXISTS admin_session_expiry ON admin_sessions (expires)');
+  }
+  const columns = await raw(
+    useMysql()
+      ? "SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users'"
+      : 'PRAGMA table_info(users)',
+  );
+  if (!columns.some((column) => column.name === 'created_at')) {
+    try {
+      await raw('ALTER TABLE users ADD COLUMN created_at BIGINT');
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
+  }
+  const missingDates = await raw('SELECT id FROM users WHERE created_at IS NULL');
+  const migratedAt = Date.now();
+  for (const account of missingDates) {
+    const userId = String(account.id);
+    const [audit] = await raw(
+      'SELECT MIN(created_at) AS first_at FROM audit_events WHERE actor_id=?',
+      [userId],
+    );
+    const [application] = await raw(
+      'SELECT submitted_at FROM teacher_applications WHERE user_id=?',
+      [userId],
+    );
+    const candidates = [Number(audit?.first_at), Number(application?.submitted_at)];
+    for (const row of await raw('SELECT body FROM user_workspaces WHERE owner_id=?', [userId])) {
+      try {
+        candidates.push(Date.parse(decodeStored<Workspace>(row.body).createdAt));
+      } catch {}
+    }
+    await raw('UPDATE users SET created_at=? WHERE id=? AND created_at IS NULL', [
+      Math.min(migratedAt, ...candidates.filter((value) => value > 0 && Number.isFinite(value))),
+      userId,
+    ]);
+  }
+  await raw(`${useMysql() ? 'INSERT IGNORE' : 'INSERT OR IGNORE'} INTO team_workspaces (team_id,workspace_id,linked_by,linked_at)
+    SELECT c.team_id,c.workspace_id,c.claimed_by,c.claimed_at FROM team_notice_claims c INNER JOIN user_workspaces w ON w.id=c.workspace_id`);
+  if (useMysql()) {
+    const [column] = await raw(
+      "SELECT DATA_TYPE AS data_type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='workspace_members' AND COLUMN_NAME='display_name'",
+    );
+    if (column?.data_type === 'varchar')
+      await raw('ALTER TABLE workspace_members MODIFY display_name TEXT NOT NULL');
+  }
+  await restorePersonalWorkspacesAfterDissolution(raw);
+  const teacherMigration = 'teacher-certification-v1';
+  const [teacherMigrated] = await raw('SELECT id FROM schema_migrations WHERE id=?', [
+    teacherMigration,
+  ]);
+  if (!teacherMigrated) {
+    const insert = useMysql() ? 'INSERT IGNORE' : 'INSERT OR IGNORE';
+    await raw(`${insert} INTO teacher_applications (user_id,teacher_status)
+      SELECT u.id,'verified' FROM users u WHERE EXISTS (SELECT 1 FROM competitions c WHERE c.owner_id=u.id)
+      OR EXISTS (SELECT 1 FROM competition_collaborators cc WHERE cc.user_id=u.id)`);
+    await raw(`${insert} INTO schema_migrations (id) VALUES (?)`, [teacherMigration]);
+  }
 }
 /**
  * 复用建表 Promise，防止并发首请求重复初始化。初始化失败后清除缓存，允许后续请求重试。
  */
 export async function query(sql: string, values: (string | number | null)[] = []) {
   // 首个请求创建建表 Promise，其他并发请求等待同一个初始化结果。
-  globals.zhiqiReady ??= init().catch((e) => {
-    // 清除初始化标记，下次查询可以重新检查表结构。
-    globals.zhiqiReady = undefined;
-    throw e;
-  });
+  if (globals.zhiqiReady?.version !== schemaVersion) {
+    const promise = init().catch((error) => {
+      if (globals.zhiqiReady?.promise === promise) globals.zhiqiReady = undefined;
+      throw error;
+    });
+    globals.zhiqiReady = { version: schemaVersion, promise };
+  }
   // 表结构准备完成后才执行本次查询。
-  await globals.zhiqiReady;
+  await globals.zhiqiReady.promise;
   // 将 SQL 和参数原样交给当前数据库适配层。
   return raw(sql, values);
 }
@@ -170,7 +280,25 @@ export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 // 数据库正文先通过完整性校验并解密，再按 JSON 解析为业务对象。
-const decode = <T>(value: unknown): T => JSON.parse(unseal(String(value)).toString());
+const decode = decodeStored;
+
+export function decodeWorkspace(value: unknown): Workspace {
+  const workspace = decode<Workspace>(value);
+  if (!workspace || typeof workspace.id !== 'string' || typeof workspace.title !== 'string')
+    throw new StoredDataError('已保存的事项格式无效');
+  const updatedAt = workspace.updatedAt || workspace.createdAt || new Date(0).toISOString();
+  return {
+    ...workspace,
+    createdAt: workspace.createdAt || updatedAt,
+    updatedAt,
+    category: workspace.category || '校园事项',
+    documents: workspace.documents ?? [],
+    tasks: workspace.tasks ?? [],
+    messages: workspace.messages ?? [],
+    fields: workspace.fields ?? [],
+    extractionMode: workspace.extractionMode ?? 'rules',
+  };
+}
 /**
  * 读取当前会话用户的个人条件；没有记录时返回 null，不能回退到其他账号或公共资料。
  */
@@ -196,8 +324,148 @@ export async function saveProfile(profile: PersonalProfile) {
 export async function listWorkspaces(): Promise<Workspace[]> {
   // 先筛选当前用户事项，再解密并按最近更新时间降序排列。
   return (await query('SELECT body FROM user_workspaces WHERE owner_id=?', [ownerId()]))
-    .map((row) => decode<Workspace>(row.body))
+    .map((row) => decodeWorkspace(row.body))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function linkTeamWorkspace(teamId: string, workspaceId: string, linkedBy: string) {
+  await query(
+    `${useMysql() ? 'INSERT IGNORE' : 'INSERT OR IGNORE'} INTO team_workspaces (team_id,workspace_id,linked_by,linked_at) VALUES (?,?,?,?)`,
+    [teamId, workspaceId, linkedBy, Date.now()],
+  );
+}
+
+async function defaultTeamFor(ownerId: string) {
+  const [team] = await query(
+    "SELECT tm.team_id AS id FROM team_members tm INNER JOIN teams t ON t.id=tm.team_id WHERE tm.user_id=? AND tm.role='leader' AND t.dissolved_at IS NULL ORDER BY t.created_at,t.id LIMIT 1",
+    [ownerId],
+  );
+  return team ? String(team.id) : null;
+}
+
+export async function linkUnassignedWorkspaces(ownerId: string) {
+  const teamId = await defaultTeamFor(ownerId);
+  if (!teamId) return;
+  await query(
+    `${useMysql() ? 'INSERT IGNORE' : 'INSERT OR IGNORE'} INTO team_workspaces (team_id,workspace_id,linked_by,linked_at)
+    SELECT ?,w.id,?,? FROM user_workspaces w
+    WHERE w.owner_id=? AND NOT EXISTS (SELECT 1 FROM team_workspaces tw WHERE tw.workspace_id=w.id)
+      AND NOT EXISTS (SELECT 1 FROM team_notice_claims nc WHERE nc.workspace_id=w.id)
+      AND NOT EXISTS (SELECT 1 FROM dissolved_team_personal_workspaces p WHERE p.workspace_id=w.id)`,
+    [teamId, ownerId, Date.now(), ownerId],
+  );
+}
+
+export async function refreshTeamWorkspaceMembers(
+  workspaceId: string,
+  teamId: string,
+  ownerId: string,
+  active: boolean,
+) {
+  const roster = active
+    ? await query('SELECT user_id,role,real_name,joined_at FROM team_members WHERE team_id=?', [
+        teamId,
+      ])
+    : [];
+  const existing = await query(
+    'SELECT id,user_id,role FROM workspace_members WHERE workspace_id=?',
+    [workspaceId],
+  );
+  const expected = new Map(roster.map((row) => [String(row.user_id), row]));
+  for (const row of existing) {
+    const memberId = String(row.user_id);
+    if (!expected.has(memberId))
+      await query('DELETE FROM workspace_members WHERE id=?', [String(row.id)]);
+  }
+  for (const row of roster) {
+    const userId = String(row.user_id);
+    const role = String(row.role);
+    const previous = existing.find((item) => item.user_id === userId);
+    if (!previous) {
+      await query(
+        `${useMysql() ? 'INSERT IGNORE' : 'INSERT OR IGNORE'} INTO workspace_members (id,workspace_id,owner_id,user_id,role,display_name,joined_at) VALUES (?,?,?,?,?,?,?)`,
+        [
+          randomUUID(),
+          workspaceId,
+          ownerId,
+          userId,
+          role,
+          String(row.real_name),
+          Number(row.joined_at),
+        ],
+      );
+    } else if (previous.role !== role) {
+      await query('UPDATE workspace_members SET role=? WHERE id=?', [role, String(previous.id)]);
+    }
+  }
+}
+
+export async function teamWorkspaceScope(workspaceId: string, userId: string) {
+  const [scope] = await query(
+    `SELECT links.team_id,t.name AS team_name,c.notice_id,n.competition_id,m.role,w.owner_id,
+      CASE WHEN t.dissolved_at IS NULL AND (c.notice_id IS NULL OR entry.status='active') THEN 1 ELSE 0 END AS active
+     FROM (SELECT team_id,workspace_id FROM team_workspaces WHERE workspace_id=?
+       UNION SELECT team_id,workspace_id FROM team_notice_claims WHERE workspace_id=?) links
+     INNER JOIN user_workspaces w ON w.id=links.workspace_id
+     LEFT JOIN team_notice_claims c ON c.workspace_id=links.workspace_id AND c.team_id=links.team_id
+     LEFT JOIN competition_notices n ON n.notice_id=c.notice_id
+     INNER JOIN teams t ON t.id=links.team_id
+     LEFT JOIN competition_teams entry ON entry.competition_id=n.competition_id AND entry.team_id=links.team_id
+     LEFT JOIN team_members m ON m.team_id=links.team_id AND m.user_id=?`,
+    [workspaceId, workspaceId, userId],
+  );
+  return scope;
+}
+
+export function canUseWorkspaceOwnerOperations(
+  scope: Awaited<ReturnType<typeof teamWorkspaceScope>> | undefined,
+  userId: string,
+) {
+  return (
+    !scope || (scope.owner_id === userId && Number(scope.active) === 1 && scope.role === 'leader')
+  );
+}
+
+async function restorePersonalWorkspacesAfterDissolution(execute: typeof raw, teamId?: string) {
+  const scope =
+    teamId === undefined ? 't.dissolved_at IS NOT NULL' : 't.dissolved_at IS NOT NULL AND t.id=?';
+  const values = teamId === undefined ? [] : [teamId];
+  const ordinaryWorkspaces = `SELECT link.workspace_id FROM team_workspaces link
+    INNER JOIN teams t ON t.id=link.team_id WHERE ${scope}
+    AND NOT EXISTS (SELECT 1 FROM team_notice_claims c WHERE c.workspace_id=link.workspace_id)`;
+  await execute(
+    `${useMysql() ? 'INSERT IGNORE' : 'INSERT OR IGNORE'}
+    INTO dissolved_team_personal_workspaces (workspace_id) ${ordinaryWorkspaces}`,
+    values,
+  );
+  await execute(
+    `DELETE FROM workspace_members WHERE workspace_id IN (${ordinaryWorkspaces})`,
+    values,
+  );
+  await execute(`DELETE FROM team_workspaces WHERE workspace_id IN
+    (SELECT workspace_id FROM dissolved_team_personal_workspaces)`);
+}
+
+export async function unlinkDissolvedTeamWorkspaces(teamId: string) {
+  await restorePersonalWorkspacesAfterDissolution(query, teamId);
+}
+
+export async function refreshWorkspaceRostersForTeam(teamId: string) {
+  const links = await query(
+    'SELECT workspace_id FROM team_workspaces WHERE team_id=? UNION SELECT workspace_id FROM team_notice_claims WHERE team_id=?',
+    [teamId, teamId],
+  );
+  for (const link of links) {
+    const id = String(link.workspace_id);
+    const scope = await teamWorkspaceScope(id, '');
+    if (scope)
+      await refreshTeamWorkspaceMembers(
+        id,
+        teamId,
+        String(scope.owner_id),
+        Number(scope.active) === 1,
+      );
+  }
 }
 /**
  * 同时按事项 ID 和当前用户 ID 查找。需要修改时由调用方开启事务并请求行锁。
@@ -212,9 +480,9 @@ export async function getWorkspace(id: string, lock = false): Promise<Workspace>
   // 无记录与无权限使用同一提示，避免泄露其他账号的事项存在情况。
   if (!row) throw new Error('事项不存在或已删除');
   // 通过归属检查后才解密事项正文。
-  return decode<Workspace>(row.body);
+  return decodeWorkspace(row.body);
 }
-export async function saveWorkspace(workspace: Workspace) {
+export async function saveWorkspace(workspace: Workspace, teamId?: string | null) {
   // 每次写入都更新服务器时间，列表据此排序。
   workspace.updatedAt = new Date().toISOString();
   // 创建事项时绑定当前用户，并把正文加密后存储。
@@ -223,6 +491,11 @@ export async function saveWorkspace(workspace: Workspace) {
     ownerId(),
     seal(JSON.stringify(workspace)),
   ]);
+  const target = teamId === undefined ? await defaultTeamFor(ownerId()) : teamId;
+  if (target) {
+    await linkTeamWorkspace(target, workspace.id, ownerId());
+    await refreshTeamWorkspaceMembers(workspace.id, target, ownerId(), true);
+  }
   // 把本次保存后的事项返回给调用方。
   return workspace;
 }
@@ -282,10 +555,11 @@ export async function getChunks(id: string): Promise<Chunk[]> {
 /**
  * 在同一事务内删除当前用户的事项及索引。原始文件由接口层在事务成功后清理。
  */
-export async function deleteWorkspace(id: string) {
+export async function deleteWorkspace(id: string, authorize?: () => Promise<void>) {
   const jobs = await transaction(async () => {
     // 删除前在事务内再次检查所有权并锁定事项。
     await getWorkspace(id, true);
+    await authorize?.();
     // 先取本事项后台任务编号，事务提交后清理加密暂存，不留下失败任务原文。
     const pending = await query('SELECT id FROM import_jobs WHERE workspace_id=? AND owner_id=?', [
       id,
@@ -296,6 +570,8 @@ export async function deleteWorkspace(id: string) {
     await query('DELETE FROM user_chunks WHERE workspace_id=?', [id]);
     // 只删除当前用户拥有的事项，其他账号的数据不受影响。
     await query('DELETE FROM user_workspaces WHERE id=? AND owner_id=?', [id, ownerId()]);
+    await query('DELETE FROM team_workspaces WHERE workspace_id=?', [id]);
+    await query('DELETE FROM dissolved_team_personal_workspaces WHERE workspace_id=?', [id]);
     return pending;
   });
   await Promise.all(

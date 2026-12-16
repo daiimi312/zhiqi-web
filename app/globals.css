@@ -1,35 +1,36 @@
 /* 全站颜色变量集中在这里维护，组件通过变量复用，不在页面里散落硬编码。 */
 :root {
-  /* 标题和正文使用的深色文字。 */
-  --ink: #213247;
-  /* 次级正文使用稍浅文字。 */
-  --ink-soft: #40546c;
-  /* 辅助说明、时间和占位信息颜色。 */
-  --muted: #65758a;
-  /* 用户指定的主色，用于主要操作和选中状态。 */
-  --accent: #1492e6;
-  /* 主按钮悬停时的颜色。 */
-  --accent-hover: #31a1ed;
-  /* 浅背景上的蓝色文字，保持可读性。 */
-  --accent-text: #0667a3;
-  /* 主色背景上的文字颜色。 */
-  --accent-on: #05243a;
-  /* 聚焦光晕和轻量强调背景。 */
-  --accent-soft: #e9f5fe;
-  /* 用户指定的浅紫辅助色。 */
-  --secondary: #e4e2f7;
-  /* 辅助区域的更浅背景。 */
-  --secondary-wash: #f4f3fc;
-  /* 用户指定的玫红辅助色，用于删除和错误等强调。 */
-  --rose: #dd0d4c;
-  /* 错误或危险提示的浅色背景。 */
-  --rose-soft: #fdebf1;
-  /* 侧栏独立背景色。 */
-  --sidebar-bg: #f2f6fb;
-  /* 边框和分隔线颜色。 */
-  --line: #dfe7f0;
-  /* 页面整体底色。 */
-  --paper: #f7f9fd;
+  /* 纸感清透 · 校园效率风 Design Tokens */
+  --ink: #0f172a;
+  --ink-soft: #334155;
+  --muted: #64748b;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #1d4ed8;
+  --accent-on: #ffffff;
+  --accent-soft: #eff6ff;
+  --secondary: #eef2f6;
+  --secondary-wash: #f8fafc;
+  --ok: #059669;
+  --ok-soft: #ecfdf5;
+  --ok-line: #a7f3d0;
+  --warn: #d97706;
+  --warn-soft: #fffbeb;
+  --warn-line: #fde68a;
+  --rose: #e11d48;
+  --rose-soft: #fff1f2;
+  --rose-line: #fecdd3;
+  --ai: #6366f1;
+  --ai-soft: #eef2ff;
+  --ai-line: #c7d2fe;
+  --sidebar-bg: #f1f4f9;
+  --surface: #ffffff;
+  --line: #e5eaf1;
+  --paper: #f6f7f9;
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.03), 0 6px 18px -10px rgba(15, 23, 42, 0.08);
+  --shadow-md: 0 4px 12px -2px rgba(15, 23, 42, 0.06), 0 16px 32px -12px rgba(15, 23, 42, 0.1);
+  --shadow-lg: 0 12px 28px -8px rgba(15, 23, 42, 0.12), 0 28px 60px -20px rgba(15, 23, 42, 0.16);
 }
 /* 尺寸包含边框和内边距，便于栅格和表单统一计算宽度。 */
 * {

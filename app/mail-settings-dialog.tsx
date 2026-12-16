@@ -23,7 +23,17 @@ const empty: MailForm = {
 // 只把可编辑字段放入提交状态，秘密存在标记不能混入严格校验的请求体。
 function formFromView(view: MailSettingsView): MailForm {
   const { provider, from, user, host, port, authType, clientId, tokenUrl } = view;
-  return { ...empty, provider, from, user, host, port, authType, clientId, tokenUrl };
+  return {
+    ...empty,
+    provider,
+    from,
+    user,
+    host,
+    port,
+    authType,
+    clientId,
+    tokenUrl,
+  };
 }
 
 export default function MailSettingsDialog({
@@ -206,7 +216,7 @@ export default function MailSettingsDialog({
                   disabled={disabled}
                 >
                   <option value="password">授权码 / 应用专用密码</option>
-                  <option value="oauth2">OAuth2</option>
+                  <option value="oauth2">OAuth2 授权</option>
                 </select>
               </label>
               {form.provider === 'custom' && (
@@ -334,7 +344,8 @@ export default function MailSettingsDialog({
                 className="button secondary"
                 disabled={disabled}
               >
-                {busy === 'test' && <LoaderCircle size={15} className="spin" />}测试连接
+                {busy === 'test' && <LoaderCircle size={15} className="spin" />}
+                测试连接
               </button>
               <button
                 type="submit"
@@ -343,7 +354,8 @@ export default function MailSettingsDialog({
                 className="button primary"
                 disabled={disabled}
               >
-                {busy === 'save' && <LoaderCircle size={15} className="spin" />}保存配置
+                {busy === 'save' && <LoaderCircle size={15} className="spin" />}
+                保存配置
               </button>
             </div>
           </form>

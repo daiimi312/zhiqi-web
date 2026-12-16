@@ -33,7 +33,10 @@ export const profileSchema = z
   })
   .strict();
 // 首次使用时创建全空个人条件，不填入演示学校、学历或人数。
-export const emptyProfile = (): PersonalProfile => ({ ...profileSchema.parse({}), updatedAt: '' });
+export const emptyProfile = (): PersonalProfile => ({
+  ...profileSchema.parse({}),
+  updatedAt: '',
+});
 // 条件只允许比较已声明的个人资料维度，复杂条件归入 other。
 const dimension = z.enum([
   'school',
@@ -847,7 +850,10 @@ export function evaluateEligibility(
     mode,
     status,
     groups: evaluated,
-    selection: { state: 'matched', ...(parsed.groups.length > 1 ? { label: chosen.label } : {}) },
+    selection: {
+      state: 'matched',
+      ...(parsed.groups.length > 1 ? { label: chosen.label } : {}),
+    },
   };
 }
 /**

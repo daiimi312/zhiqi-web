@@ -39,7 +39,13 @@ export default function SetupPanel({ onCompleted }: { onCompleted: () => Promise
       const response = await fetch('/api/auth/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, username, password, confirmPassword, model }),
+        body: JSON.stringify({
+          token,
+          username,
+          password,
+          confirmPassword,
+          model,
+        }),
       });
       const result = await response.json();
       // 其他部署人员已经完成初始化时，重新读取站点状态进入正常登录。

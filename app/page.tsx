@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -14,17 +15,24 @@ import {
   ChevronRight,
   Circle,
   Clock3,
+  Cpu,
+  ExternalLink,
+  FileArchive,
+  FileCheck2,
   FileText,
   FolderOpen,
   LayoutGrid,
   LoaderCircle,
+  Mail,
   MessageCircle,
   Plus,
+  RefreshCw,
   Search,
-  Send,
   ShieldCheck,
   Sparkles,
   UploadCloud,
+  UserCheck,
+  Users,
   X,
   AlertCircle,
   Pencil,
@@ -32,7 +40,6 @@ import {
   Link2,
   LogOut,
   KeyRound,
-  Settings,
 } from 'lucide-react';
 import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
 import { conflictingDates, dateDisplayLabel } from '@/lib/notice-rules';
@@ -50,26 +57,209 @@ const MailSettingsDialog = dynamic(() => import('./mail-settings-dialog'));
 const ModelSettingsDialog = dynamic(() => import('./model-settings-dialog'));
 import ProfileDialog from './profile-dialog';
 import EligibilityPanel from './eligibility-panel';
+import VerificationBanner from './verification-banner';
+import MaterialsPanel from './materials-panel';
+import PacksPanel from './packs-panel';
+import MembersPanel from './members-panel';
+import JoinDialog from './join-dialog';
+import type {
+  MaterialsSummary,
+  P1Task,
+  P1Workspace,
+  TeamSummary,
+  WorkspaceMember,
+} from './v2-types';
+
+type TimelineEntry = {
+  key: string;
+  title: string;
+  date: string;
+  confirmed: boolean;
+  done: boolean;
+  fromTask: boolean;
+  source?: Source;
+  task?: Task;
+};
+
+function safeExternalUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function buildTimelineItems(
+  fields: Field[],
+  tasks: Task[],
+  docs: Workspace['documents'],
+): TimelineEntry[] {
+  const dateFields = fields.filter((field) => field.type === 'date');
+  const taskByFieldId = new Map<string, Task>();
+  for (const task of tasks) {
+    if (!task.fieldId) continue;
+    const prev = taskByFieldId.get(task.fieldId);
+    if (!prev || (task.date && !prev.date) || (task.confirmed && !prev.confirmed)) {
+      taskByFieldId.set(task.fieldId, task);
+    }
+  }
+
+  const matchedTaskIds = new Set<string>();
+  const entries: TimelineEntry[] = [];
+
+  for (const field of dateFields) {
+    const linked = taskByFieldId.get(field.id);
+    if (linked) matchedTaskIds.add(linked.id);
+    const resolvedDate = (linked?.date || field.date || '').trim();
+    entries.push({
+      key: `field-${field.id}`,
+      title: dateDisplayLabel(field, docs),
+      date: resolvedDate,
+      confirmed: Boolean(field.confirmed || linked?.confirmed),
+      done: linked?.status === 'done',
+      fromTask: Boolean(linked && linked.date && linked.date !== field.date),
+      source: field.source || linked?.source,
+      task: linked,
+    });
+  }
+
+  for (const task of tasks) {
+    if (matchedTaskIds.has(task.id)) continue;
+    const taskDate = (task.date || '').trim();
+    if (!taskDate) continue;
+    entries.push({
+      key: `task-${task.id}`,
+      title: task.title,
+      date: taskDate,
+      confirmed: Boolean(task.confirmed),
+      done: task.status === 'done',
+      fromTask: true,
+      source: task.source,
+      task,
+    });
+  }
+
+  return entries.sort((a, b) => {
+    if (a.date && !b.date) return -1;
+    if (!a.date && b.date) return 1;
+    if (a.date && b.date) return a.date.localeCompare(b.date);
+    return 0;
+  });
+}
 // 问答组件按需加载，首次打开工作台时不必下载全部问答交互代码。
 const ChatPanel = dynamic(() => import('./chat-panel'), {
   loading: () => <div className="small-empty">正在打开通知问答…</div>,
 });
 
-// 四个标签分别对应要求、清单、原文和问答。
-type Tab = 'overview' | 'tasks' | 'documents' | 'chat';
+// 七个标签分别对应要求、清单、材料与缺口、材料包、原文、团队成员和问答。
+type Tab = 'overview' | 'tasks' | 'materials' | 'packs' | 'documents' | 'members' | 'chat';
 // 标签 ID 与显示名称集中维护，内容区域按同一 ID 切换。
 const tabs: { id: Tab; name: string }[] = [
   { id: 'overview', name: '要求总览' },
   { id: 'tasks', name: '行动清单' },
+  { id: 'materials', name: '材料与缺口' },
+  { id: 'packs', name: '材料包' },
   { id: 'documents', name: '通知原文' },
+  { id: 'members', name: '团队成员' },
   { id: 'chat', name: '问知期' },
 ];
 // 顶部路径与侧栏共用栏目名称，避免内容已切换但路径仍显示工作台。
 const navigationLabels: Record<Tab, string> = {
   overview: '我的工作台',
   tasks: '行动清单',
+  materials: '材料与缺口',
+  packs: '材料包',
   documents: '通知资料',
+  members: '团队成员',
   chat: '通知问答',
+};
+const navigationMeta: Record<
+  Tab,
+  {
+    heading: string;
+    subtitle: string;
+    emptyTitle: string;
+    emptyDesc: string;
+    primaryLabel: string;
+    primaryAction: 'upload-file' | 'upload-url' | 'join-team';
+    secondaryLabel?: string;
+    secondaryAction?: 'join-class' | 'join-team' | 'upload-file';
+  }
+> = {
+  overview: {
+    heading: '我的工作台',
+    subtitle: '汇总校园通知、关键时间与行动进度。',
+    emptyTitle: '还没有通知事项',
+    emptyDesc: '上传文件、粘贴正文或导入公开网页链接，即可自动整理时间、材料与资格要求。',
+    primaryLabel: '导入第一份通知',
+    primaryAction: 'upload-file',
+    secondaryLabel: '比赛通知 / 我的队伍',
+    secondaryAction: 'join-class',
+  },
+  tasks: {
+    heading: '行动清单',
+    subtitle: '按截止时间确认并逐项完成待办行动。',
+    emptyTitle: '暂无行动清单',
+    emptyDesc: '导入通知或领取比赛通知后，可根据提取的要求一键生成待办并认领分工。',
+    primaryLabel: '导入通知生成待办',
+    primaryAction: 'upload-file',
+    secondaryLabel: '查看比赛通知',
+    secondaryAction: 'join-class',
+  },
+  materials: {
+    heading: '材料与缺口',
+    subtitle: '核对必交材料、上传附件并跟进格式与命名缺口。',
+    emptyTitle: '暂无材料清单与缺口记录',
+    emptyDesc: '导入含提交材料要求的通知后，系统会生成材料清单并自动检测格式、命名与临期缺口。',
+    primaryLabel: '导入通知整理材料',
+    primaryAction: 'upload-file',
+    secondaryLabel: '查看比赛通知',
+    secondaryAction: 'join-class',
+  },
+  packs: {
+    heading: '材料包',
+    subtitle: '一键汇总材料包草稿、人工修订导出压缩包或提交教师审核。',
+    emptyTitle: '暂无材料包草稿',
+    emptyDesc: '先导入通知或加入参赛队伍共享事项，在事项的材料清单基础上即可一键生成材料包草稿。',
+    primaryLabel: '导入通知创建事项',
+    primaryAction: 'upload-file',
+    secondaryLabel: '管理我的队伍',
+    secondaryAction: 'join-team',
+  },
+  documents: {
+    heading: '通知资料',
+    subtitle: '查看已归档通知原文，按页码核对每条引用依据。',
+    emptyTitle: '暂无已归档通知资料',
+    emptyDesc: '支持上传 PDF、图片、纯文本或抓取公开网页，完整保留原文分页与快照。',
+    primaryLabel: '上传文件或导入网页',
+    primaryAction: 'upload-url',
+    secondaryLabel: '上传本地文件',
+    secondaryAction: 'upload-file',
+  },
+  members: {
+    heading: '团队成员',
+    subtitle: '管理事项协作邀请码、队员分工与权限边界。',
+    emptyTitle: '暂无协作队伍事项',
+    emptyDesc: '你可以创建参赛队伍或输入队长提供的邀请码入队，也可直接凭单事项邀请码加入协作。',
+    primaryLabel: '管理我的队伍',
+    primaryAction: 'join-team',
+    secondaryLabel: '导入通知创建事项',
+    secondaryAction: 'upload-file',
+  },
+  chat: {
+    heading: '通知问答',
+    subtitle: '围绕已归档的通知原文进行提问，回答附带可回溯页码引用。',
+    emptyTitle: '暂无可问答的通知原文',
+    emptyDesc: '导入至少一份校园通知后，即可在此向知期提问报名条件、截止时间或材料细节。',
+    primaryLabel: '导入通知开始问答',
+    primaryAction: 'upload-file',
+    secondaryLabel: '查看比赛通知',
+    secondaryAction: 'join-class',
+  },
 };
 // 日期只格式化原有精度，缺失时显示待确认，不补出具体时刻。
 const prettyDate = (date: string) =>
@@ -233,8 +423,8 @@ function WorkspaceHome({
   status: Status;
   onSessionChanged: () => Promise<void>;
 }) {
-  // 仅保存当前登录账号的事项，账号切换时组件整体卸载重建。
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  // 仅保存当前登录账号可访问的事项（本人拥有 + 已加入协作），账号切换时整体卸载重建。
+  const [workspaces, setWorkspaces] = useState<P1Workspace[]>([]);
   // 当前账号个人条件由服务器读取，初始不填默认学历等资料。
   const [profile, setProfile] = useState<PersonalProfile>();
   // 控制个人条件编辑弹窗是否打开。
@@ -255,6 +445,12 @@ function WorkspaceHome({
   const [modelSettings, setModelSettings] = useState(false);
   // 控制通知导入弹窗。
   const [upload, setUpload] = useState(false);
+  // 导入弹窗内的独立错误，不污染外层主页面和其他栏目。
+  const [uploadError, setUploadError] = useState('');
+  const [uploadErrorFromUrl, setUploadErrorFromUrl] = useState(false);
+  // 新建事项可选共享队伍（当用户担任多支队伍队长时展示）
+  const [uploadTeamId, setUploadTeamId] = useState('');
+  const [myTeams, setMyTeams] = useState<TeamSummary[]>([]);
   // 文件、粘贴正文和公开链接三种导入模式互斥。
   const [uploadMode, setUploadMode] = useState<'file' | 'text' | 'url'>('file');
   // 决定把通知关联当前事项还是创建新事项。
@@ -287,16 +483,41 @@ function WorkspaceHome({
   const [deleteTarget, setDeleteTarget] = useState<Workspace>();
   // 小屏幕导航独立控制开关，切换栏目后收起。
   const [mobileNav, setMobileNav] = useState(false);
+  // 行动清单纯前端筛选状态，仅筛选当前事项任务展示。
+  const [taskFilter, setTaskFilter] = useState<'all' | 'todo' | 'draft' | 'done'>('all');
+  // 当前事项材料与缺口摘要，由后端 /materials 响应回传，不造假数据。
+  const [materialSummary, setMaterialSummary] = useState<MaterialsSummary | null>(null);
+  // 当前事项协作团队成员，用于任务认领与负责人指派显示。
+  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMember[]>([]);
+  // 比赛通知与队伍管理弹窗开关与默认分栏。
+  const [joinDialog, setJoinDialog] = useState(false);
+  const [joinDialogMode, setJoinDialogMode] = useState<'class' | 'team'>('class');
   // 根据选中 ID 找当前事项，找不到时渲染空状态。
   const current = workspaces.find((item) => item.id === activeId);
+  const currentRole = current?.membershipRole ?? 'owner';
+  // 个人事项 owner 或「原创建者且仍任当前队长」由后端标记 canUsePrivateWorkspace=true，开放私人问答/资格/核验/导入；
+  // 队伍事项当前队长（leader）接手任务日期编辑/确认/指派、材料包导出提交与队伍事项删除。
+  const isOwner = current ? (current.canUsePrivateWorkspace ?? currentRole === 'owner') : false;
+  const canManagePlan = current ? currentRole === 'owner' || currentRole === 'leader' : false;
   // 统计当前账号全部事项中已确认且尚未完成的待办。
   const totalTasks = workspaces
     .flatMap((item) => item.tasks)
     .filter((task) => task.confirmed && task.status !== 'done');
-  // 右侧时间线只展示当前事项提取的日期字段。
+  // 右侧时间线合并当前事项日期字段与行动清单中的带日期/已修订任务，即时联动更新。
   const pendingDates = current?.fields.filter((field) => field.type === 'date') || [];
   // 通知列表固定取当前事项，未选中时为空数组。
   const docs = current?.documents || [];
+  const timelineItems = useMemo(
+    () => buildTimelineItems(current?.fields || [], current?.tasks || [], docs),
+    [current?.fields, current?.tasks, docs],
+  );
+  const leaderTeams = useMemo(() => myTeams.filter((team) => team.myRole === 'leader'), [myTeams]);
+  const teamNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const team of myTeams) map.set(team.id, team.name);
+    return map;
+  }, [myTeams]);
+  const lastSilentRefreshRef = useRef(0);
   // 原文抽屉只能定位当前事项里的文档。
   const sourceDoc = docs.find((doc) => doc.id === source?.documentId);
   // 按当前事项已完成任务占比计算进度，没有任务时显示零。
@@ -309,10 +530,25 @@ function WorkspaceHome({
   // 同标签却有不同明确日期时提示冲突，不能自动选择其中一个。
   const conflicts = conflictingDates(pendingDates, docs);
 
-  // 服务器返回一个事项时只替换该 ID，其他事项仍保留。
-  function update(workspace: Workspace) {
-    // 更新事项移到最近位置，同 ID 旧项删除以免重复。
-    setWorkspaces((items) => [workspace, ...items.filter((item) => item.id !== workspace.id)]);
+  // 服务器返回一个事项时只替换该 ID，保留其 membershipRole / 团队共享上下文。
+  function update(workspace: P1Workspace) {
+    setWorkspaces((items) => {
+      const prev = items.find((item) => item.id === workspace.id);
+      const merged: P1Workspace = {
+        ...workspace,
+        membershipRole: workspace.membershipRole ?? prev?.membershipRole,
+        canUsePrivateWorkspace:
+          workspace.canUsePrivateWorkspace !== undefined
+            ? workspace.canUsePrivateWorkspace
+            : prev?.canUsePrivateWorkspace,
+        noticeId: workspace.noticeId ?? prev?.noticeId,
+        teamId: workspace.teamId !== undefined ? workspace.teamId : prev?.teamId,
+        sharedWithTeam:
+          workspace.sharedWithTeam !== undefined ? workspace.sharedWithTeam : prev?.sharedWithTeam,
+        teamName: workspace.teamName !== undefined ? workspace.teamName : prev?.teamName,
+      };
+      return [merged, ...items.filter((item) => item.id !== workspace.id)];
+    });
   }
   // 统一包装进度、错误和结束清理，按钮处理不重复维护等待状态。
   async function run(label: string, fn: () => Promise<void>) {
@@ -333,26 +569,59 @@ function WorkspaceHome({
       setBusy('');
     }
   }
-  // 并行读取当前账号的事项和个人条件。
-  async function load() {
-    // 两个读取互不依赖，可以同时发起以减少首屏等待。
-    const [items, personal] = await Promise.all([
-      api<Workspace[]>('workspaces'),
+  // 并行读取当前账号的事项、个人条件与所属队伍。
+  const load = useCallback(async () => {
+    const [items, personal, teamRes] = await Promise.all([
+      api<P1Workspace[]>('workspaces'),
       api<PersonalProfile>('profile'),
+      fetch('/api/teams')
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null),
     ]);
-    // 使用服务器返回的个人资料更新资格核对输入。
     setProfile(personal);
-    // 以当前账号完整列表替换旧列表。
     setWorkspaces(items);
-    // 原选中事项仍存在则保留，否则选最近一项或进入空状态。
+    if (teamRes && Array.isArray(teamRes.teams)) {
+      setMyTeams(teamRes.teams as TeamSummary[]);
+    }
     setActiveId((previous) =>
       items.some((item) => item.id === previous) ? previous : items[0]?.id || '',
     );
-  }
+  }, []);
+
+  const silentRefresh = useCallback(async () => {
+    const now = Date.now();
+    if (now - lastSilentRefreshRef.current < 2500) return;
+    lastSilentRefreshRef.current = now;
+    try {
+      const items = await api<P1Workspace[]>('workspaces');
+      setWorkspaces(items);
+      setActiveId((previous) =>
+        items.some((item) => item.id === previous) ? previous : items[0]?.id || '',
+      );
+    } catch {
+      /* 静默刷新不覆盖当前操作提示 */
+    }
+  }, []);
+
   useEffect(() => {
-    // 首次挂载时载入工作台，不反复读取整个列表。
+    // 首次挂载时载入工作台。
     run('正在打开工作台', load);
-  }, []); // 首次挂载时加载；后续操作仅更新受影响的事项。
+  }, [load]);
+
+  // 切回页面或窗口重新聚焦时静默同步团队共享工作区与待办/时间线变更。
+  useEffect(() => {
+    const handleFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void silentRefresh();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleFocus);
+    };
+  }, [silentRefresh]);
   // 事项切换时关闭旧原文和编辑器，迟到的写入响应只更新所属事项的数据。
   useEffect(() => {
     // 关闭旧原文定位，避免切换事项后显示上一份通知。
@@ -361,10 +630,31 @@ function WorkspaceHome({
     setEditTask(undefined);
     // 关闭要求编辑副本，后续核对需要重新选择。
     setEditField(undefined);
+    // 切换事项后恢复清单默认筛选。
+    setTaskFilter('all');
+    // 切换事项时清空上一事项的材料摘要，避免误显旧缺口数。
+    setMaterialSummary(null);
+    setWorkspaceMembers([]);
+    if (!activeId) return;
+    const nextWs = workspaces.find((item) => item.id === activeId);
+    const nextCanPrivate = nextWs
+      ? (nextWs.canUsePrivateWorkspace ?? (nextWs.membershipRole ?? 'owner') === 'owner')
+      : true;
+    if (nextWs && !nextCanPrivate) {
+      setTab((prev) => (prev === 'chat' ? 'overview' : prev));
+    }
+    const controller = new AbortController();
+    fetch(`/api/workspaces/${activeId}/members`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.members)) setWorkspaceMembers(data.members);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
   }, [activeId]);
 
-  // 每次打开导入都从干净表单开始，并明确是否关联现有事项。
-  function openUpload(existing = false) {
+  // 每次打开导入都从干净表单开始，并明确是否关联现有事项与初始导入方式。
+  function openUpload(existing = false, initialMode: 'file' | 'text' | 'url' = 'file') {
     // 补充通知传入 true，新建事项使用默认 false。
     setAttach(existing);
     // 清除上次输入的事项名称。
@@ -375,35 +665,68 @@ function WorkspaceHome({
     setText('');
     // 清除上次网页链接。
     setUrl('');
-    // 重新打开时默认显示文件上传。
-    setUploadMode('file');
+    // 清空弹窗内残留错误，不影响或继承外层错误。
+    setUploadError('');
+    setUploadErrorFromUrl(false);
+    setUploadTeamId(leaderTeams[0]?.id || '');
+    // 重新打开时按传入方式初始化标签。
+    setUploadMode(initialMode);
     // 所有输入重置后再打开弹窗。
     setUpload(true);
   }
-  // 按选择模式导入通知，必要时先创建全空事项。
+  function openJoin(mode: 'class' | 'team' = 'class') {
+    setError('');
+    setNotice('');
+    setJoinDialogMode(mode);
+    setJoinDialog(true);
+    setMobileNav(false);
+  }
+  // 统一侧栏与栏目切换：清空残留错误、必要时自动选中首个事项，仅重置左栏内部滚动不带动整页。
+  function selectNav(nextTab: Tab) {
+    setError('');
+    setNotice('');
+    if (!activeId && workspaces.length > 0) setActiveId(workspaces[0].id);
+    setTab(nextTab);
+    setMobileNav(false);
+    if (typeof document !== 'undefined') {
+      const col = document.querySelector('.primary-column');
+      if (col && col.scrollTop > 0) col.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+  // 按选择模式导入通知，必要时先创建全空事项；失败错误仅留在导入弹窗内。
   async function importNotice(event: React.FormEvent) {
     // 表单改为异步提交，不刷新整页或丢失当前编辑状态。
     event.preventDefault();
-    await run(uploadMode === 'url' ? '正在读取网页正文…' : '正在整理通知…', async () => {
+    setUploadError('');
+    setUploadErrorFromUrl(false);
+    setError('');
+    setNotice('');
+    const currentUploadMode = uploadMode;
+    setBusy(currentUploadMode === 'url' ? '正在读取网页正文…' : '正在整理通知…');
+    try {
       // 优先记住当前事项 ID，是否复用由关联选项决定。
       let id = current?.id;
       // 记录本次新建事项，导入失败时只尝试清理本次空项。
       let createdId: string | undefined;
       // 未选择关联或没有当前事项时先创建新事项。
       if (!attach || !id) {
+        const createPayload: Record<string, string> = {
+          title:
+            name.trim() ||
+            (currentUploadMode === 'file'
+              ? file?.name.replace(/\.[^.]+$/, '')
+              : currentUploadMode === 'url'
+                ? '网页通知'
+                : '') ||
+            '新的校园事项',
+        };
+        if (leaderTeams.length > 0 && uploadTeamId) {
+          createPayload.teamId = uploadTeamId;
+        }
         // 新事项名称依次取用户填写、文件名或默认名称。
-        const created = await api<Workspace>('workspaces', {
+        const created = await api<P1Workspace>('workspaces', {
           method: 'POST',
-          body: JSON.stringify({
-            title:
-              name.trim() ||
-              (uploadMode === 'file'
-                ? file?.name.replace(/\.[^.]+$/, '')
-                : uploadMode === 'url'
-                  ? '网页通知'
-                  : '') ||
-              '新的校园事项',
-          }),
+          body: JSON.stringify(createPayload),
         });
         // 后续上传使用服务器生成的事项 ID。
         id = created.id;
@@ -468,13 +791,24 @@ function WorkspaceHome({
         // 清理后继续显示原始导入错误，不把清理当作导入成功。
         throw reason;
       }
-      // 导入成功后关闭弹窗。
+      // 导入成功后关闭弹窗并清空错误。
+      setUploadError('');
       setUpload(false);
-      // 切换到事项要求总览。
+      // 切换到事项要求总览并重置左栏内部滚动。
       setTab('overview');
+      if (typeof document !== 'undefined') {
+        const col = document.querySelector('.primary-column');
+        if (col) col.scrollTo({ top: 0, behavior: 'smooth' });
+      }
       // 整理完成仍提示人工核对，不自动标记要求已确认。
       setNotice('通知已整理，请逐项查看原文并确认。');
-    });
+    } catch (reason) {
+      // 导入失败只留在导入弹窗内，不残留在其他栏目页面。
+      setUploadError(reason instanceof Error ? reason.message : '导入失败，请重试');
+      setUploadErrorFromUrl(currentUploadMode === 'url');
+    } finally {
+      setBusy('');
+    }
   }
   // 从当前事项要求生成尚未存在的待办草稿。
   async function generateTasks() {
@@ -482,24 +816,50 @@ function WorkspaceHome({
     if (!current) return;
     await run('正在整理行动清单', async () => {
       update(
-        await api<Workspace>(`workspaces/${current.id}/tasks`, { method: 'POST', body: '{}' }),
+        await api<Workspace>(`workspaces/${current.id}/tasks`, {
+          method: 'POST',
+          body: '{}',
+        }),
       );
       // 生成完成或用户导航时显示行动清单。
       setTab('tasks');
     });
   }
   // 任务更新固定在当前事项路径内，服务器还会再次检查归属。
-  async function patchTask(id: string, patch: Partial<Task>) {
+  async function patchTask(id: string, patch: Partial<P1Task>) {
     // 没有当前事项时不发出带空 ID 的请求。
     if (!current) return;
     await run('正在保存任务', async () =>
       update(
-        await api<Workspace>(`workspaces/${current.id}/tasks/${id}`, {
+        await api<P1Workspace>(`workspaces/${current.id}/tasks/${id}`, {
           method: 'PATCH',
           body: JSON.stringify(patch),
         }),
       ),
     );
+  }
+  // 队员或负责人认领当前事项的某条待办。
+  async function claimTask(taskId: string) {
+    if (!current) return;
+    await run('正在认领任务', async () => {
+      update(
+        await api<P1Workspace>(`workspaces/${current.id}/tasks/${taskId}/claim`, {
+          method: 'POST',
+          body: '{}',
+        }),
+      );
+      setNotice('已认领该待办任务。');
+    });
+  }
+  // 学生确认已阅读并知晓教师发布的通知。
+  async function confirmTeacherNotice(noticeId: string) {
+    await run('正在确认通知回执', async () => {
+      await api(`notices/${noticeId}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify(current?.id ? { workspaceId: current.id } : {}),
+      });
+      setNotice('已回传通知确认状态至教师看板。');
+    });
   }
   // 点击引用时保存文档、页码和引文并打开原文抽屉。
   function showSource(value: Source) {
@@ -546,13 +906,15 @@ function WorkspaceHome({
               <p>{field.value}</p>
               {sourceButton(field.source)}
             </div>
-            <button
-              className="icon-button edit-control"
-              aria-label={`核对${field.label}`}
-              onClick={() => setEditField({ ...field })}
-            >
-              <Pencil size={14} />
-            </button>
+            {canManagePlan && (
+              <button
+                className="icon-button edit-control"
+                aria-label={`核对${field.label}`}
+                onClick={() => setEditField({ ...field })}
+              >
+                <Pencil size={14} />
+              </button>
+            )}
           </article>
         ))}
       </section>
@@ -575,50 +937,81 @@ function WorkspaceHome({
             <BookOpen size={22} />
           </span>
           <span>
-            知期<small>ZHIQI</small>
+            知期<small>校园通知助手</small>
           </span>
         </a>
-        <div className="workspace-label">个人工作空间 </div>
+        <div className="workspace-label">个人工作空间</div>
         {/* 导航只切换当前页面栏目，不改变账号或事项归属。 */}
         <nav aria-label="主导航">
           <button
-            className={tab === 'overview' || tab === 'chat' ? 'nav-item active' : 'nav-item'}
-            onClick={() => {
-              // 切换到事项要求总览。
-              setTab('overview');
-              // 完成导航后收起小屏菜单，恢复正文可见区域。
-              setMobileNav(false);
-            }}
+            className={tab === 'overview' ? 'nav-item active' : 'nav-item'}
+            onClick={() => selectNav('overview')}
           >
             <LayoutGrid size={17} />
             {navigationLabels.overview}
-            <span className="nav-dot" />
+            {tab === 'overview' && <span className="nav-dot" />}
           </button>
           <button
             className={tab === 'tasks' ? 'nav-item active' : 'nav-item'}
-            onClick={() => {
-              // 生成完成或用户导航时显示行动清单。
-              setTab('tasks');
-              // 完成导航后收起小屏菜单，恢复正文可见区域。
-              setMobileNav(false);
-            }}
+            onClick={() => selectNav('tasks')}
           >
             <CheckCheck size={17} />
             {navigationLabels.tasks}
             <span className="nav-count">{totalTasks.length}</span>
           </button>
           <button
+            className={tab === 'materials' ? 'nav-item active' : 'nav-item'}
+            onClick={() => selectNav('materials')}
+          >
+            <FileCheck2 size={17} />
+            {navigationLabels.materials}
+            {materialSummary && materialSummary.gapCount > 0 ? (
+              <span className="nav-count is-gap">{materialSummary.gapCount}</span>
+            ) : (
+              tab === 'materials' && <span className="nav-dot" />
+            )}
+          </button>
+          <button
+            className={tab === 'packs' ? 'nav-item active' : 'nav-item'}
+            onClick={() => selectNav('packs')}
+          >
+            <FileArchive size={17} />
+            {navigationLabels.packs}
+            {tab === 'packs' && <span className="nav-dot" />}
+          </button>
+          <button
             className={tab === 'documents' ? 'nav-item active' : 'nav-item'}
-            onClick={() => {
-              setTab('documents');
-              // 完成导航后收起小屏菜单，恢复正文可见区域。
-              setMobileNav(false);
-            }}
+            onClick={() => selectNav('documents')}
           >
             <FolderOpen size={17} />
             {navigationLabels.documents}
+            {tab === 'documents' && <span className="nav-dot" />}
           </button>
+          <button
+            className={tab === 'members' ? 'nav-item active' : 'nav-item'}
+            onClick={() => selectNav('members')}
+          >
+            <Users size={17} />
+            {navigationLabels.members}
+            {tab === 'members' && <span className="nav-dot" />}
+          </button>
+          {isOwner && (
+            <button
+              className={tab === 'chat' ? 'nav-item active' : 'nav-item'}
+              onClick={() => selectNav('chat')}
+            >
+              <MessageCircle size={17} />
+              {navigationLabels.chat}
+              {tab === 'chat' && <span className="nav-dot" />}
+            </button>
+          )}
         </nav>
+        <div className="sidebar-collab-links">
+          <button type="button" className="nav-item" onClick={() => openJoin('class')}>
+            <Users size={16} />
+            比赛通知 / 我的队伍
+          </button>
+        </div>
         <div className="sidebar-section">
           最近事项
           <button aria-label="新建事项" onClick={() => openUpload()}>
@@ -627,114 +1020,164 @@ function WorkspaceHome({
         </div>
         {/* 最近事项只展示当前账号列表，每项删除先经过确认。 */}
         <div className="recent-list">
-          {workspaces.slice(0, 8).map((item) => (
-            <div key={item.id} className={`recent-entry ${item.id === activeId ? 'selected' : ''}`}>
-              <button
-                className="recent-item"
-                onClick={() => {
-                  // 把用户选择的事项设置为当前项。
-                  setActiveId(item.id);
-                  // 关闭旧原文定位，避免切换事项后显示上一份通知。
-                  setSource(undefined);
-                  // 切换到事项要求总览。
-                  setTab('overview');
-                  // 完成导航后收起小屏菜单，恢复正文可见区域。
-                  setMobileNav(false);
-                }}
+          {workspaces.slice(0, 8).map((item) => {
+            const sharedLabel =
+              item.teamName || (item.teamId ? teamNameById.get(item.teamId) : '') || '';
+            const isShared = Boolean(item.teamId || item.sharedWithTeam);
+            return (
+              <div
+                key={item.id}
+                className={`recent-entry ${item.id === activeId ? 'selected' : ''}`}
               >
-                <span className="mini-square" />
-                <span>{item.title}</span>
+                <button
+                  className="recent-item"
+                  onClick={() => {
+                    // 把用户选择的事项设置为当前项。
+                    setActiveId(item.id);
+                    // 关闭旧原文定位，避免切换事项后显示上一份通知。
+                    setSource(undefined);
+                    // 切换到事项要求总览。
+                    setTab('overview');
+                    // 完成导航后收起小屏菜单，恢复正文可见区域。
+                    setMobileNav(false);
+                    void silentRefresh();
+                  }}
+                >
+                  <span className="mini-square" />
+                  <span className="recent-item-text">
+                    <span>{item.title}</span>
+                    {isShared && (
+                      <em className="recent-team-tag">
+                        队伍共享{sharedLabel ? ` · ${sharedLabel}` : ''}
+                      </em>
+                    )}
+                  </span>
+                </button>
+                {((item.membershipRole ?? 'owner') === 'owner' ||
+                  item.membershipRole === 'leader') && (
+                  <button
+                    className="recent-delete"
+                    aria-label={`删除事项${item.title}`}
+                    title="删除事项"
+                    disabled={!!busy}
+                    onClick={() => {
+                      // 开始新操作或成功刷新后清除旧错误。
+                      setError('');
+                      // 先弹出删除确认，尚未发送删除请求。
+                      setDeleteTarget(item);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {!workspaces.length && <span className="sidebar-muted">你的下一个计划，从这里开始</span>}
+        </div>
+        {/* 账号区域提供个人条件、改密、管理员设置和退出入口，凭据不显示在页面。 */}
+        <div className="sidebar-bottom">
+          <div className="profile">
+            <div className="profile-user">
+              <span className="avatar">{status.user?.username.slice(0, 1).toUpperCase()}</span>
+              <div className="profile-info">
+                <div className="profile-name-row">
+                  <strong>{status.user?.username}</strong>
+                  <span className={`profile-role-badge ${status.user?.isAdmin ? 'is-admin' : ''}`}>
+                    {status.user?.isAdmin ? '管理员' : '学生'}
+                  </span>
+                </div>
+                <small>个人工作空间</small>
+              </div>
+            </div>
+            <div className="profile-actions">
+              <button
+                type="button"
+                className="profile-action-btn"
+                aria-label="个人条件"
+                title="个人条件"
+                disabled={!profile}
+                onClick={() => setProfileDialog(true)}
+              >
+                <ShieldCheck size={14} />
+                <span>个人条件</span>
               </button>
               <button
-                className="recent-delete"
-                aria-label={`删除事项${item.title}`}
-                title="删除事项"
-                disabled={!!busy}
+                type="button"
+                className="profile-action-btn"
+                aria-label="修改密码"
+                title="修改密码"
                 onClick={() => {
                   // 开始新操作或成功刷新后清除旧错误。
                   setError('');
-                  // 先弹出删除确认，尚未发送删除请求。
-                  setDeleteTarget(item);
+                  // 清空原密码内存状态，不保留上次输入。
+                  setCurrentPassword('');
+                  // 清空新密码内存状态。
+                  setNewPassword('');
+                  // 清空密码和错误后打开修改弹窗。
+                  setPasswordDialog(true);
                 }}
               >
-                <Trash2 size={14} />
+                <KeyRound size={14} />
+                <span>修改密码</span>
+              </button>
+              {status.user?.isAdmin && (
+                <button
+                  type="button"
+                  className="profile-action-btn"
+                  aria-label="模型服务设置"
+                  title="模型服务设置"
+                  onClick={() => setModelSettings(true)}
+                >
+                  <Cpu size={14} />
+                  <span>模型设置</span>
+                </button>
+              )}
+              {status.user?.isAdmin && (
+                <button
+                  type="button"
+                  className="profile-action-btn"
+                  aria-label="发件邮箱设置"
+                  title="发件邮箱设置"
+                  onClick={() => setMailSettings(true)}
+                >
+                  <Mail size={14} />
+                  <span>邮箱设置</span>
+                </button>
+              )}
+            </div>
+            {status.user?.isAdmin && (
+              <div className="profile-admin-row">
+                <Link href="/admin" className="profile-admin-link">
+                  <UserCheck size={14} />
+                  <span>管理后台</span>
+                  <ArrowRight size={13} />
+                </Link>
+              </div>
+            )}
+            <div className="profile-logout-row">
+              <button
+                type="button"
+                className="profile-logout-btn"
+                aria-label="退出登录"
+                title="退出登录"
+                onClick={() =>
+                  run('正在退出', async () => {
+                    // 服务器撤销当前令牌并清除浏览器登录 Cookie。
+                    await api('auth/logout', { method: 'POST', body: '{}' });
+                    // 退出后立即移除当前账号事项，避免旧资料继续留在页面。
+                    setWorkspaces([]);
+                    // 关闭旧原文定位，避免切换事项后显示上一份通知。
+                    setSource(undefined);
+                    // 同步其他标签页并重新读取当前会话。
+                    await onSessionChanged();
+                  })
+                }
+              >
+                <LogOut size={14} />
+                <span>退出登录</span>
               </button>
             </div>
-          ))}
-          {!workspaces.length && <span className="sidebar-muted">你的下一个计划，从这里开始</span>}
-        </div>
-        {/* 账号区域提供个人条件、改密和退出入口，凭据不显示在页面。 */}
-        <div className="sidebar-bottom">
-          <div className="profile">
-            <span className="avatar">{status.user?.username.slice(0, 1).toUpperCase()}</span>
-            <div>
-              <strong>{status.user?.username} 的工作空间</strong>
-            </div>
-            <button
-              className="icon-button"
-              aria-label="个人条件"
-              title="个人条件"
-              disabled={!profile}
-              onClick={() => setProfileDialog(true)}
-            >
-              <ShieldCheck size={15} />
-            </button>
-            <button
-              className="icon-button"
-              aria-label="修改密码"
-              title="修改密码"
-              onClick={() => {
-                // 开始新操作或成功刷新后清除旧错误。
-                setError('');
-                // 清空原密码内存状态，不保留上次输入。
-                setCurrentPassword('');
-                // 清空新密码内存状态。
-                setNewPassword('');
-                // 清空密码和错误后打开修改弹窗。
-                setPasswordDialog(true);
-              }}
-            >
-              <KeyRound size={15} />
-            </button>
-            {status.user?.isAdmin && (
-              <button
-                className="icon-button"
-                aria-label="模型服务设置"
-                title="模型服务设置"
-                onClick={() => setModelSettings(true)}
-              >
-                <Settings size={15} />
-              </button>
-            )}
-            {status.user?.isAdmin && (
-              <button
-                className="icon-button"
-                aria-label="发件邮箱设置"
-                title="发件邮箱设置"
-                onClick={() => setMailSettings(true)}
-              >
-                <Settings size={15} />
-              </button>
-            )}
-            <button
-              className="icon-button"
-              aria-label="退出登录"
-              title="退出登录"
-              onClick={() =>
-                run('正在退出', async () => {
-                  // 服务器撤销当前令牌并清除浏览器登录 Cookie。
-                  await api('auth/logout', { method: 'POST', body: '{}' });
-                  // 退出后立即移除当前账号事项，避免旧资料继续留在页面。
-                  setWorkspaces([]);
-                  // 关闭旧原文定位，避免切换事项后显示上一份通知。
-                  setSource(undefined);
-                  // 同步其他标签页并重新读取当前会话。
-                  await onSessionChanged();
-                })
-              }
-            >
-              <LogOut size={15} />
-            </button>
           </div>
         </div>
       </aside>
@@ -761,14 +1204,20 @@ function WorkspaceHome({
             <strong aria-current="page">{navigationLabels[tab]}</strong>
           </div>
           <div className="topbar-right">
+            {status.user?.isAdmin && (
+              <Link href="/admin" className="button primary small">
+                <UserCheck size={13} />
+                进入管理后台
+              </Link>
+            )}
             <span className="today">{today()}</span>
           </div>
         </header>
         <main className="main-content">
           <section className="greeting">
             <div>
-              <h1>我的校园事项</h1>
-              <p>整理通知与待办。</p>
+              <h1>{navigationMeta[tab].heading}</h1>
+              <p>{navigationMeta[tab].subtitle}</p>
             </div>
             <button className="button primary" onClick={() => openUpload()} disabled={!!busy}>
               <Plus size={17} />
@@ -779,7 +1228,7 @@ function WorkspaceHome({
           {/* 统计完全来自当前账号已加载数据，不混入其他用户资料。 */}
           <section className="stats" aria-label="事项统计">
             <div className="stat-card">
-              <span className="stat-icon violet">
+              <span className="stat-icon cobalt">
                 <FolderOpen size={20} />
               </span>
               <div>
@@ -803,7 +1252,7 @@ function WorkspaceHome({
               </div>
             </div>
             <div className="stat-card">
-              <span className="stat-icon blue">
+              <span className="stat-icon emerald">
                 <ShieldCheck size={20} />
               </span>
               <div>
@@ -873,21 +1322,42 @@ function WorkspaceHome({
                           setActiveId(item.id);
                           // 关闭旧原文定位，避免切换事项后显示上一份通知。
                           setSource(undefined);
+                          void silentRefresh();
                         }}
                       >
                         <FolderOpen size={14} />
                         <span>{item.title}</span>
+                        {(item.teamId || item.sharedWithTeam) && (
+                          <em className="workspace-chip-team">
+                            队伍共享
+                            {item.teamName || (item.teamId ? teamNameById.get(item.teamId) : '')
+                              ? ` · ${item.teamName || teamNameById.get(item.teamId!)}`
+                              : ''}
+                          </em>
+                        )}
                         <small>{item.documents.length} 份通知</small>
                       </button>
                     ))}
                 </div>
               )}
-              {/* 没有选中事项时展示导入空状态，不插入预置演示资料。 */}
+              {/* 没有选中事项时按当前栏目展示对应中文引导空态与可点击跳转，不千篇一律停在首页。 */}
               {!current ? (
-                <section className="empty-workspace">
+                <section className="empty-workspace" data-empty-tab={tab}>
                   <div className="empty-art">
                     <div className="art-paper">
-                      <FileText size={35} />
+                      {tab === 'tasks' ? (
+                        <CheckCheck size={35} />
+                      ) : tab === 'materials' ? (
+                        <FileCheck2 size={35} />
+                      ) : tab === 'packs' ? (
+                        <FileArchive size={35} />
+                      ) : tab === 'members' ? (
+                        <Users size={35} />
+                      ) : tab === 'chat' ? (
+                        <MessageCircle size={35} />
+                      ) : (
+                        <FileText size={35} />
+                      )}
                       <i />
                       <i />
                       <i />
@@ -899,13 +1369,44 @@ function WorkspaceHome({
                       <Sparkles size={22} />
                     </span>
                   </div>
-                  <h2>还没有通知</h2>
-                  <p>上传文件、粘贴正文或导入网页链接。</p>
-                  <button className="button primary" onClick={() => openUpload()}>
-                    <UploadCloud size={17} />
-                    导入第一份通知
-                  </button>
-                  <span className="file-hint">PDF · PNG · JPEG · 文本，单文件最大 20 MB</span>
+                  <h2>{navigationMeta[tab].emptyTitle}</h2>
+                  <p>{navigationMeta[tab].emptyDesc}</p>
+                  <div className="empty-actions">
+                    <button
+                      type="button"
+                      className="button primary"
+                      onClick={() => {
+                        const act = navigationMeta[tab].primaryAction;
+                        if (act === 'join-team') openJoin('team');
+                        else if (act === 'upload-url') openUpload(false, 'url');
+                        else openUpload(false, 'file');
+                      }}
+                    >
+                      {navigationMeta[tab].primaryAction === 'join-team' ? (
+                        <Users size={17} />
+                      ) : (
+                        <UploadCloud size={17} />
+                      )}
+                      {navigationMeta[tab].primaryLabel}
+                    </button>
+                    {navigationMeta[tab].secondaryLabel && (
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() => {
+                          const act = navigationMeta[tab].secondaryAction;
+                          if (act === 'join-team') openJoin('team');
+                          else if (act === 'join-class') openJoin('class');
+                          else openUpload(false, 'file');
+                        }}
+                      >
+                        {navigationMeta[tab].secondaryLabel}
+                      </button>
+                    )}
+                  </div>
+                  <span className="file-hint">
+                    支持 PDF · 图片 · 文本 · 公开网页，单文件最大 20 MB
+                  </span>
                 </section>
               ) : (
                 <section className="notice-panel" key={current.id}>
@@ -914,49 +1415,95 @@ function WorkspaceHome({
                       <div className="notice-meta">
                         <span className="pill">{current.category}</span>
                         <span>{current.documents.length} 份关联通知</span>
+                        {(current.teamId || current.sharedWithTeam) && (
+                          <span className="pill-soft team-shared-pill">
+                            <Users size={11} />
+                            队伍共享
+                            {current.teamName ||
+                            (current.teamId ? teamNameById.get(current.teamId) : '')
+                              ? ` · ${current.teamName || teamNameById.get(current.teamId!)}`
+                              : ''}
+                          </span>
+                        )}
+                        {!isOwner && (
+                          <span className="role-badge role-member">
+                            {current.membershipRole === 'leader'
+                              ? '当前队长 · 可导出提交材料包'
+                              : '队员协作 · 原文只读'}
+                          </span>
+                        )}
                       </div>
                       <h2>{current.title}</h2>
-                      <p>核对通知要求，生成待办。</p>
+                      <p>
+                        {isOwner
+                          ? '核对通知要求，生成待办、材料清单与材料包。'
+                          : current.membershipRole === 'leader'
+                            ? '你为本队伍当前队长：可认领待办、上传材料，并负责导出、下载与提交材料包审核。'
+                            : '你已作为队员加入本事项：可认领待办、上传材料与完善材料包草稿。'}
+                      </p>
                     </div>
                     <div className="notice-heading-actions">
-                      <button
-                        className="button secondary small"
-                        onClick={generateTasks}
-                        disabled={!!busy}
-                      >
-                        <CheckCheck size={15} />
-                        生成清单
-                      </button>
-                      <button
-                        className="icon-button"
-                        aria-label="删除当前事项"
-                        onClick={() => {
-                          // 开始新操作或成功刷新后清除旧错误。
-                          setError('');
-                          // 当前事项删除同样先经过确认弹窗。
-                          setDeleteTarget(current);
-                        }}
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                      {current.noticeId && (
+                        <button
+                          className="button secondary small"
+                          onClick={() => void confirmTeacherNotice(current.noticeId!)}
+                          disabled={!!busy}
+                        >
+                          <CheckCircle2 size={14} />
+                          确认已知晓通知
+                        </button>
+                      )}
+                      {isOwner && (
+                        <button
+                          className="button secondary small"
+                          onClick={generateTasks}
+                          disabled={!!busy}
+                        >
+                          <CheckCheck size={15} />
+                          生成清单
+                        </button>
+                      )}
+                      {canManagePlan && (
+                        <button
+                          className="icon-button"
+                          aria-label="删除当前事项"
+                          onClick={() => {
+                            // 开始新操作或成功刷新后清除旧错误。
+                            setError('');
+                            // 当前事项删除同样先经过确认弹窗。
+                            setDeleteTarget(current);
+                          }}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
                     </div>
                   </div>
-                  {/* 四个标签共用当前事项，切换不会清除已有通知和待办。 */}
+                  {/* 事项顶部来源核验盾牌横幅（仅负责人可见，避免队员误触发 owner-only 核验接口）。 */}
+                  {isOwner && <VerificationBanner key={`ver-${current.id}`} workspace={current} />}
+                  {/* 标签按角色显隐：队员协作事项隐藏仅负责人可用的「问知期」。 */}
                   <div className="tabs" role="tablist">
-                    {tabs.map((item) => (
-                      <button
-                        key={item.id}
-                        role="tab"
-                        aria-selected={tab === item.id}
-                        className={tab === item.id ? 'active' : ''}
-                        onClick={() => setTab(item.id)}
-                      >
-                        {item.name}
-                        {item.id === 'tasks' && current.tasks.length > 0 && (
-                          <span>{current.tasks.length}</span>
-                        )}
-                      </button>
-                    ))}
+                    {tabs
+                      .filter((item) => isOwner || item.id !== 'chat')
+                      .map((item) => (
+                        <button
+                          key={item.id}
+                          role="tab"
+                          aria-selected={tab === item.id}
+                          className={tab === item.id ? 'active' : ''}
+                          onClick={() => setTab(item.id)}
+                        >
+                          {item.name}
+                          {item.id === 'tasks' && current.tasks.length > 0 && (
+                            <span>{current.tasks.length}</span>
+                          )}
+                          {item.id === 'materials' &&
+                            materialSummary &&
+                            materialSummary.gapCount > 0 && (
+                              <span className="tab-badge-gap">{materialSummary.gapCount}</span>
+                            )}
+                        </button>
+                      ))}
                   </div>
 
                   {/* 要求总览保留整理警告、日期冲突、资格核对和逐条来源入口。 */}
@@ -983,11 +1530,17 @@ function WorkspaceHome({
                         <>
                           <div className="extraction-note">
                             <CheckCircle2 size={15} />
-                            <span>请核对通知中的要求和时间</span>
-                            <button onClick={() => openUpload(true)}>
-                              补充通知
-                              <Plus size={13} />
-                            </button>
+                            <span>
+                              {isOwner
+                                ? '请核对通知中的要求和时间'
+                                : '当前为队员只读视图，原文与要求条款仅负责人可修改'}
+                            </span>
+                            {isOwner && (
+                              <button onClick={() => openUpload(true)}>
+                                补充通知
+                                <Plus size={13} />
+                              </button>
+                            )}
                           </div>
                           {conflicts.length > 0 && (
                             <div className="conflict-box">
@@ -998,14 +1551,24 @@ function WorkspaceHome({
                               </div>
                             </div>
                           )}
-                          <EligibilityPanel
-                            key={current.id}
-                            workspace={current}
-                            profile={profile}
-                            onEdit={() => setProfileDialog(true)}
-                            onWorkspace={update}
-                            onSource={showSource}
-                          />
+                          {isOwner ? (
+                            <EligibilityPanel
+                              key={current.id}
+                              workspace={current}
+                              profile={profile}
+                              onEdit={() => setProfileDialog(true)}
+                              onWorkspace={update}
+                              onSource={showSource}
+                            />
+                          ) : (
+                            <div className="pack-boundary-bar" role="note">
+                              <ShieldCheck size={15} />
+                              <span>
+                                <strong>队员协作视图：</strong>
+                                个人资格核对与通知问答仅在个人自有事项中基于本人资料运行；在此共享事项中可查看全部原文与要求、认领完成待办、上传材料并完善材料包草稿。
+                              </span>
+                            </div>
+                          )}
                           {current.fields.some((field) => field.type === 'eligibility') && (
                             <details className="eligibility-original">
                               <summary>查看全部资格原文</summary>
@@ -1021,20 +1584,22 @@ function WorkspaceHome({
                               <p>未找到可整理的要求，请查看原文或重新整理。</p>
                             </div>
                           )}
-                          <div className="next-action">
-                            <div>
-                              <Sparkles size={17} />
-                              <span>待办安排</span>
+                          {isOwner && (
+                            <div className="next-action">
+                              <div>
+                                <Sparkles size={17} />
+                                <span>待办安排</span>
+                              </div>
+                              <button
+                                className="button primary small"
+                                onClick={generateTasks}
+                                disabled={!!busy}
+                              >
+                                生成行动清单
+                                <ArrowRight size={15} />
+                              </button>
                             </div>
-                            <button
-                              className="button primary small"
-                              onClick={generateTasks}
-                              disabled={!!busy}
-                            >
-                              生成行动清单
-                              <ArrowRight size={15} />
-                            </button>
-                          </div>
+                          )}
                         </>
                       )}
                     </div>
@@ -1046,117 +1611,261 @@ function WorkspaceHome({
                       <div className="task-toolbar">
                         <div>
                           <h3>把准备，一项项完成</h3>
-                          <p>先核对内容和日期，再确认保存。</p>
+                          <p>
+                            {canManagePlan
+                              ? '先核对内容和日期，再确认保存。'
+                              : '认领待办后可更新自己的完成进度。'}
+                          </p>
                         </div>
-                        <button
-                          className="button secondary small"
-                          onClick={generateTasks}
-                          disabled={!!busy}
-                        >
-                          <Plus size={14} />
-                          整理待办
-                        </button>
+                        {isOwner && (
+                          <button
+                            className="button secondary small"
+                            onClick={generateTasks}
+                            disabled={!!busy}
+                          >
+                            <Plus size={14} />
+                            整理待办
+                          </button>
+                        )}
                       </div>
                       {current.tasks.length === 0 ? (
                         <div className="small-empty">
                           <CheckCheck size={30} />
-                          <p>从通知的材料要求与时间节点生成行动清单。</p>
-                          <button
-                            className="button primary small"
-                            onClick={generateTasks}
-                            disabled={!!busy}
-                          >
-                            生成行动清单
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="progress-line">
-                            <span>准备进度</span>
-                            <div>
-                              <i style={{ width: `${progress}%` }} />
-                            </div>
-                            <strong>{progress}%</strong>
-                          </div>
-                          {current.tasks.map((task) => (
-                            <article
-                              key={task.id}
-                              className={`task-row ${task.status === 'done' ? 'done' : ''}`}
-                            >
-                              <button
-                                className="task-check"
-                                disabled={!!busy}
-                                aria-label={
-                                  task.status === 'done'
-                                    ? `恢复任务${task.title}`
-                                    : `完成任务${task.title}`
-                                }
-                                onClick={() =>
-                                  patchTask(task.id, {
-                                    status: task.status === 'done' ? 'todo' : 'done',
-                                  })
-                                }
-                              >
-                                {task.status === 'done' ? (
-                                  <CheckCircle2 size={21} />
-                                ) : (
-                                  <Circle size={21} />
-                                )}
-                              </button>
-                              <div>
-                                <h4>{task.title}</h4>
-                                <p>
-                                  <CalendarDays size={12} />
-                                  {prettyDate(task.date)}
-                                  {task.status === 'doing' && <span>进行中</span>}
-                                  <span
-                                    className={task.confirmed ? 'task-confirmed' : 'task-draft'}
-                                  >
-                                    {task.confirmed ? '已确认' : '待确认'}
-                                  </span>
-                                  {task.suggested && <span>准备日期建议</span>}
-                                </p>
-                                {task.source && sourceButton(task.source)}
-                              </div>
-                              <button
-                                className="icon-button"
-                                onClick={() => setEditTask({ ...task })}
-                                aria-label={`编辑任务${task.title}`}
-                              >
-                                <Pencil size={14} />
-                              </button>
-                            </article>
-                          ))}
-                          <div className="task-actions">
+                          <p>
+                            {isOwner
+                              ? '从通知的材料要求与时间节点生成行动清单。'
+                              : '负责人暂未生成行动清单。'}
+                          </p>
+                          {isOwner && (
                             <button
                               className="button primary small"
+                              onClick={generateTasks}
                               disabled={!!busy}
-                              onClick={() =>
-                                run('正在确认清单', async () =>
-                                  update(
-                                    await api<Workspace>(`workspaces/${current.id}/confirm-tasks`, {
-                                      method: 'POST',
-                                      body: '{}',
-                                    }),
-                                  ),
-                                )
-                              }
                             >
-                              <CheckCheck size={15} />
-                              确认当前清单
+                              生成行动清单
                             </button>
-                            <a
-                              className={`button secondary small ${current.tasks.some((task) => task.confirmed && task.date) ? '' : 'disabled'}`}
-                              href={`/api/workspaces/${current.id}/calendar`}
-                            >
-                              <ArrowDownToLine size={15} />
-                              导出已确认日历
-                            </a>
-                          </div>
-                          <p className="subtle-note">
-                            仅导出已确认且带日期的任务。全天节点会按全天事件导入。
-                          </p>
-                        </>
+                          )}
+                        </div>
+                      ) : (
+                        (() => {
+                          const taskCounts = {
+                            all: current.tasks.length,
+                            todo: current.tasks.filter((task) => task.status !== 'done').length,
+                            draft: current.tasks.filter((task) => !task.confirmed).length,
+                            done: current.tasks.filter((task) => task.status === 'done').length,
+                          };
+                          const visibleTasks = current.tasks.filter((task) => {
+                            if (taskFilter === 'todo') return task.status !== 'done';
+                            if (taskFilter === 'draft') return !task.confirmed;
+                            if (taskFilter === 'done') return task.status === 'done';
+                            return true;
+                          });
+                          return (
+                            <>
+                              <div className="progress-line">
+                                <span>准备进度</span>
+                                <div>
+                                  <i style={{ width: `${progress}%` }} />
+                                </div>
+                                <strong>{progress}%</strong>
+                              </div>
+                              <div className="task-filters" role="group" aria-label="筛选行动清单">
+                                {(
+                                  [
+                                    {
+                                      id: 'all',
+                                      label: '全部',
+                                      count: taskCounts.all,
+                                    },
+                                    {
+                                      id: 'todo',
+                                      label: '待完成',
+                                      count: taskCounts.todo,
+                                    },
+                                    {
+                                      id: 'draft',
+                                      label: '待确认',
+                                      count: taskCounts.draft,
+                                    },
+                                    {
+                                      id: 'done',
+                                      label: '已完成',
+                                      count: taskCounts.done,
+                                    },
+                                  ] as const
+                                ).map((item) => (
+                                  <button
+                                    key={item.id}
+                                    type="button"
+                                    aria-pressed={taskFilter === item.id}
+                                    className={`filter-pill ${taskFilter === item.id ? 'active' : ''}`}
+                                    onClick={() => setTaskFilter(item.id)}
+                                  >
+                                    {item.label}
+                                    <span>{item.count}</span>
+                                  </button>
+                                ))}
+                              </div>
+                              {visibleTasks.length === 0 ? (
+                                <div className="small-empty compact-empty">
+                                  <p>当前筛选下暂无任务。</p>
+                                </div>
+                              ) : (
+                                <div className="task-list">
+                                  {visibleTasks.map((rawTask) => {
+                                    const task = rawTask as P1Task;
+                                    const assignee = workspaceMembers.find(
+                                      (m) => m.memberId === task.assigneeMemberId,
+                                    );
+                                    const myMember = workspaceMembers.find(
+                                      (m) => m.userId === status.user?.id,
+                                    );
+                                    const canToggleStatus =
+                                      canManagePlan ||
+                                      (myMember && task.assigneeMemberId === myMember.memberId);
+                                    return (
+                                      <article
+                                        key={task.id}
+                                        className={`task-row ${task.status === 'done' ? 'done' : !task.confirmed ? 'is-draft' : 'is-todo'}`}
+                                      >
+                                        <button
+                                          className="task-check"
+                                          disabled={!!busy || !canToggleStatus}
+                                          title={
+                                            canToggleStatus
+                                              ? undefined
+                                              : '队员需先认领该待办后才可标记完成'
+                                          }
+                                          aria-label={
+                                            task.status === 'done'
+                                              ? `恢复任务${task.title}`
+                                              : `完成任务${task.title}`
+                                          }
+                                          onClick={() =>
+                                            patchTask(task.id, {
+                                              status: task.status === 'done' ? 'todo' : 'done',
+                                            })
+                                          }
+                                        >
+                                          {task.status === 'done' ? (
+                                            <CheckCircle2 size={20} />
+                                          ) : (
+                                            <Circle size={20} />
+                                          )}
+                                        </button>
+                                        <div>
+                                          <h4>{task.title}</h4>
+                                          <p>
+                                            <span className="task-date">
+                                              <CalendarDays size={12} />
+                                              {prettyDate(task.date)}
+                                            </span>
+                                            {task.status === 'doing' && (
+                                              <span className="task-doing">进行中</span>
+                                            )}
+                                            <span
+                                              className={
+                                                task.confirmed ? 'task-confirmed' : 'task-draft'
+                                              }
+                                            >
+                                              {task.confirmed ? '已确认' : '待确认'}
+                                            </span>
+                                            {task.suggested && (
+                                              <span className="task-suggested">准备日期建议</span>
+                                            )}
+                                            {assignee && (
+                                              <span className="task-assignee">
+                                                <UserCheck size={11} />
+                                                {assignee.displayName}
+                                              </span>
+                                            )}
+                                          </p>
+                                          <div className="task-row-foot">
+                                            {task.source && sourceButton(task.source)}
+                                            {!task.assigneeMemberId && (
+                                              <button
+                                                type="button"
+                                                className="task-claim-btn"
+                                                disabled={!!busy}
+                                                onClick={() => void claimTask(task.id)}
+                                              >
+                                                <UserCheck size={12} />
+                                                认领待办
+                                              </button>
+                                            )}
+                                            {canManagePlan && workspaceMembers.length > 1 && (
+                                              <select
+                                                className="task-assign-select"
+                                                aria-label={`指派任务${task.title}`}
+                                                value={task.assigneeMemberId || ''}
+                                                disabled={!!busy}
+                                                onChange={(e) =>
+                                                  void patchTask(task.id, {
+                                                    assigneeMemberId: e.target.value || null,
+                                                  })
+                                                }
+                                              >
+                                                <option value="">未指派</option>
+                                                {workspaceMembers.map((m) => (
+                                                  <option key={m.memberId} value={m.memberId}>
+                                                    指派：{m.displayName}
+                                                  </option>
+                                                ))}
+                                              </select>
+                                            )}
+                                          </div>
+                                        </div>
+                                        {canManagePlan && (
+                                          <button
+                                            className="icon-button"
+                                            onClick={() => setEditTask({ ...task })}
+                                            aria-label={`编辑任务${task.title}`}
+                                          >
+                                            <Pencil size={14} />
+                                          </button>
+                                        )}
+                                      </article>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              <div className="task-actions">
+                                {canManagePlan && (
+                                  <button
+                                    className="button primary small"
+                                    disabled={!!busy}
+                                    onClick={() =>
+                                      run('正在确认清单', async () =>
+                                        update(
+                                          await api<Workspace>(
+                                            `workspaces/${current.id}/confirm-tasks`,
+                                            {
+                                              method: 'POST',
+                                              body: '{}',
+                                            },
+                                          ),
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    <CheckCheck size={15} />
+                                    确认当前清单
+                                  </button>
+                                )}
+                                <a
+                                  className={`button secondary small ${current.tasks.some((task) => task.confirmed && task.date) ? '' : 'disabled'}`}
+                                  href={`/api/workspaces/${current.id}/calendar`}
+                                >
+                                  <ArrowDownToLine size={15} />
+                                  导出已确认日历
+                                </a>
+                              </div>
+                              <p className="subtle-note">
+                                仅导出已确认且带日期的任务。全天节点会按全天事件导入。
+                              </p>
+                            </>
+                          );
+                        })()
                       )}
                     </div>
                   )}
@@ -1169,72 +1878,135 @@ function WorkspaceHome({
                           <h3>通知原文</h3>
                           <p>可关联同一事项的补充通知。</p>
                         </div>
-                        <button
-                          className="button secondary small"
-                          onClick={() => openUpload(true)}
-                          disabled={!!busy}
-                        >
-                          <Plus size={14} />
-                          关联通知
-                        </button>
-                      </div>
-                      {docs.map((doc) => (
-                        <div key={doc.id}>
-                          <button
-                            className="document-row"
-                            key={doc.id}
-                            onClick={() =>
-                              showSource({ documentId: doc.id, name: doc.name, page: 1, quote: '' })
-                            }
-                          >
-                            <span className="document-icon">
-                              <FileText size={21} />
-                            </span>
-                            <div>
-                              <strong>{doc.name}</strong>
-                              <p>
-                                {doc.pages.length} 页 ·{' '}
-                                {doc.mode === 'web'
-                                  ? doc.retrieval === 'browser'
-                                    ? '浏览器网页快照'
-                                    : '网页正文快照'
-                                  : doc.mode === 'ocr'
-                                    ? '文字识别'
-                                    : doc.mode === 'vision'
-                                      ? '图片识别'
-                                      : '文字提取'}
-                              </p>
-                            </div>
-                            <ArrowUpRight size={16} />
-                          </button>
+                        {isOwner && (
                           <button
                             className="button secondary small"
+                            onClick={() => openUpload(true)}
                             disabled={!!busy}
-                            onClick={() =>
-                              run('正在重新整理', async () => {
-                                update(
-                                  await api<Workspace>(
-                                    `workspaces/${current.id}/reanalyze/${doc.id}`,
-                                    { method: 'POST', body: '{}' },
-                                  ),
-                                );
-                                // 说明重试保留了人工已确认内容和待办状态。
-                                setNotice('已重新整理，已确认要求和待办保留。');
-                              })
-                            }
                           >
-                            重新整理
+                            <Plus size={14} />
+                            关联通知
                           </button>
+                        )}
+                      </div>
+                      {docs.length > 0 && (
+                        <div className="document-list">
+                          {docs.map((doc) => (
+                            <article key={doc.id} className="document-card">
+                              <button
+                                className="document-row"
+                                onClick={() =>
+                                  showSource({
+                                    documentId: doc.id,
+                                    name: doc.name,
+                                    page: 1,
+                                    quote: '',
+                                  })
+                                }
+                              >
+                                <span className="document-icon">
+                                  <FileText size={20} />
+                                </span>
+                                <div className="document-info">
+                                  <strong>{doc.name}</strong>
+                                  <p>
+                                    <span>{doc.pages.length} 页</span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>
+                                      {doc.mode === 'web'
+                                        ? doc.retrieval === 'browser'
+                                          ? '浏览器网页快照'
+                                          : '网页正文快照'
+                                        : doc.mode === 'ocr'
+                                          ? '文字识别'
+                                          : doc.mode === 'vision'
+                                            ? '图片识别'
+                                            : '文字提取'}
+                                    </span>
+                                  </p>
+                                </div>
+                              </button>
+                              <div className="document-card-actions">
+                                <button
+                                  className="button secondary small"
+                                  onClick={() =>
+                                    showSource({
+                                      documentId: doc.id,
+                                      name: doc.name,
+                                      page: 1,
+                                      quote: '',
+                                    })
+                                  }
+                                >
+                                  打开原文
+                                  <ArrowUpRight size={13} />
+                                </button>
+                                {isOwner && (
+                                  <button
+                                    className="button secondary small"
+                                    disabled={!!busy}
+                                    onClick={() =>
+                                      run('正在重新整理', async () => {
+                                        update(
+                                          await api<Workspace>(
+                                            `workspaces/${current.id}/reanalyze/${doc.id}`,
+                                            { method: 'POST', body: '{}' },
+                                          ),
+                                        );
+                                        // 说明重试保留了人工已确认内容和待办状态。
+                                        setNotice('已重新整理，已确认要求和待办保留。');
+                                      })
+                                    }
+                                  >
+                                    <RefreshCw size={13} />
+                                    重新整理
+                                  </button>
+                                )}
+                              </div>
+                            </article>
+                          ))}
                         </div>
-                      ))}
+                      )}
                       {!docs.length && (
                         <div className="small-empty">导入通知后，原文件会保存在这里。</div>
                       )}
                     </div>
                   )}
 
-                  {/* 问答组件按事项 ID 重建，切换事项时旧请求会取消。 */}
-                  {tab === 'chat' && (
+                  {/* 材料清单与缺口提醒按事项 ID 重建，附件与四态由后端管理。 */}
+                  {tab === 'materials' && (
+                    <MaterialsPanel
+                      key={current.id}
+                      workspace={current}
+                      isOwner={isOwner}
+                      onSource={showSource}
+                      onSummaryChange={setMaterialSummary}
+                    />
+                  )}
+
+                  {/* 材料包一键生成、版本导出与审核批注。 */}
+                  {tab === 'packs' && (
+                    <PacksPanel key={current.id} workspace={current} onSource={showSource} />
+                  )}
+
+                  {/* 团队成员与指导教师（由队伍自动同步，无单事项邀请码）。 */}
+                  {tab === 'members' && status.user && (
+                    <MembersPanel
+                      key={current.id}
+                      workspace={current}
+                      currentUserId={status.user.id}
+                      onMembersLoaded={setWorkspaceMembers}
+                      onOpenTeams={() => openJoin('team')}
+                      onLeftWorkspace={async () => {
+                        await load();
+                        setTab('overview');
+                        setNotice('你已退出该协作事项。');
+                      }}
+                    />
+                  )}
+
+                  {/* 问答组件仅负责人可用，按事项 ID 重建，切换事项时旧请求会取消。 */}
+                  {tab === 'chat' && isOwner && (
                     <ChatPanel
                       key={current.id}
                       workspace={current}
@@ -1255,20 +2027,35 @@ function WorkspaceHome({
                   </h3>
                   <span>当前事项</span>
                 </div>
-                {pendingDates.length ? (
+                {timelineItems.length ? (
                   <div className="timeline">
-                    {pendingDates.map((field, index) => (
+                    {timelineItems.map((entry, index) => (
                       <button
-                        key={field.id}
-                        className="timeline-item"
-                        onClick={() => showSource(field.source)}
+                        key={entry.key}
+                        className={`timeline-item ${entry.done ? 'is-done' : ''}`}
+                        onClick={() => {
+                          if (entry.source) {
+                            showSource(entry.source);
+                          } else if (entry.task) {
+                            setTab('tasks');
+                            if (canManagePlan) setEditTask({ ...entry.task });
+                          }
+                        }}
                       >
                         <span className={`timeline-dot ${index === 0 ? 'first' : ''}`} />
                         <div>
-                          <time>{prettyDate(field.date || '')}</time>
-                          <strong>{dateDisplayLabel(field, docs)}</strong>
+                          <div className="timeline-time-row">
+                            <time>{prettyDate(entry.date)}</time>
+                            {entry.done ? (
+                              <em className="timeline-badge is-done">已完成</em>
+                            ) : entry.confirmed ? (
+                              <em className="timeline-badge is-confirmed">已确认</em>
+                            ) : null}
+                            {entry.fromTask && <em className="timeline-badge">同步自待办</em>}
+                          </div>
+                          <strong>{entry.title}</strong>
                           <span>
-                            查看来源
+                            {entry.source ? '查看来源' : '前往行动清单'}
                             <ArrowUpRight size={11} />
                           </span>
                         </div>
@@ -1290,17 +2077,57 @@ function WorkspaceHome({
                   日期精度以通知原文为准
                 </div>
               </section>
-              {current && current.documents.length > 0 && tab !== 'chat' && (
+              {isOwner && current && current.documents.length > 0 && tab !== 'chat' ? (
                 <section className="ask-card">
                   <div className="ask-orbit">
                     <Sparkles size={23} />
                   </div>
                   <h3>通知问答</h3>
                   <p>按原文回答，保留引用。</p>
-                  <button onClick={() => setTab('chat')}>
+                  <button onClick={() => selectNav('chat')}>
                     开始提问
                     <ArrowRight size={16} />
                   </button>
+                </section>
+              ) : current && tab === 'chat' ? (
+                <section className="ask-card side-context-card">
+                  <div className="side-context-head">
+                    <ShieldCheck size={17} />
+                    <h3>问答依据与快捷入口</h3>
+                  </div>
+                  <p>
+                    当前基于 <strong>{docs.length}</strong> 份归档原文与{' '}
+                    <strong>{current.fields.length}</strong>{' '}
+                    条提取要求作答，每条回答均保留页码引用。
+                  </p>
+                  <div className="side-context-actions">
+                    <button type="button" onClick={() => selectNav('documents')}>
+                      查看原文
+                      <ArrowUpRight size={14} />
+                    </button>
+                    <button type="button" onClick={() => selectNav('materials')}>
+                      材料缺口
+                      <ArrowRight size={14} />
+                    </button>
+                  </div>
+                </section>
+              ) : (
+                <section className="ask-card side-context-card">
+                  <div className="side-context-head">
+                    <Sparkles size={17} />
+                    <h3>快速开始</h3>
+                  </div>
+                  <p>支持上传 PDF、图片、纯文本或公开网页，自动整理关键时间与必交材料。</p>
+                  <div className="side-context-actions">
+                    <button type="button" onClick={() => openUpload()}>
+                      导入通知
+                      <ArrowRight size={14} />
+                    </button>
+                    <button type="button" onClick={() => openJoin('class')}>
+                      比赛 / 队伍
+                      <ArrowUpRight size={14} />
+                    </button>
+                  </div>
                 </section>
               )}
             </aside>
@@ -1331,7 +2158,10 @@ function WorkspaceHome({
                 className="icon-button"
                 aria-label="关闭导入"
                 disabled={!!busy}
-                onClick={() => setUpload(false)}
+                onClick={() => {
+                  setUploadError('');
+                  setUpload(false);
+                }}
               >
                 <X size={20} />
               </button>
@@ -1357,6 +2187,22 @@ function WorkspaceHome({
                   关联到当前事项「{current.title}」
                 </label>
               )}
+              {!attach && leaderTeams.length > 1 && (
+                <label>
+                  共享给我的队伍（新建事项自动同步全队）
+                  <select
+                    value={uploadTeamId}
+                    onChange={(e) => setUploadTeamId(e.target.value)}
+                    disabled={!!busy}
+                  >
+                    {leaderTeams.map((team) => (
+                      <option key={team.id} value={team.id}>
+                        {team.name}（{team.memberCount} 人）
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {/* 模式切换按钮不会提交表单，实际导入统一由表单底部按钮触发。 */}
               <div className="segmented" aria-label="通知导入方式">
                 {(
@@ -1372,7 +2218,11 @@ function WorkspaceHome({
                     aria-pressed={uploadMode === mode.id}
                     disabled={!!busy}
                     className={uploadMode === mode.id ? 'selected' : ''}
-                    onClick={() => setUploadMode(mode.id)}
+                    onClick={() => {
+                      setUploadError('');
+                      setUploadErrorFromUrl(false);
+                      setUploadMode(mode.id);
+                    }}
                   >
                     {mode.label}
                   </button>
@@ -1435,11 +2285,53 @@ function WorkspaceHome({
                 <ShieldCheck size={15} />
                 {uploadMode === 'url' ? '保存正文快照和来源链接。' : '保留原文件，支持引用回查。'}
               </div>
-              {/* 当前操作失败提示，只有存在错误时才占用布局。 */}
-              {error && (
-                <p className="error-text" role="alert">
-                  {error}
-                </p>
+              {/* 导入失败仅在弹窗内展示，不污染外层主页面；网页失败提供一键切粘贴正文/上传文件引导。 */}
+              {uploadError && (
+                <div className="alert error modal-upload-alert" role="alert">
+                  <div className="teacher-import-alert-main">
+                    <AlertCircle size={15} />
+                    <span>{uploadError}</span>
+                  </div>
+                  {uploadErrorFromUrl && (
+                    <div className="url-error-guidance">
+                      {safeExternalUrl(url) && (
+                        <a
+                          href={safeExternalUrl(url)!}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="button secondary small"
+                        >
+                          <ExternalLink size={13} />
+                          在新窗口打开原网页
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => {
+                          setUploadError('');
+                          setUploadErrorFromUrl(false);
+                          setUploadMode('text');
+                        }}
+                      >
+                        <FileText size={13} />
+                        改用粘贴正文
+                      </button>
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => {
+                          setUploadError('');
+                          setUploadErrorFromUrl(false);
+                          setUploadMode('file');
+                        }}
+                      >
+                        <UploadCloud size={13} />
+                        改用上传文件
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
               {/* 异步操作展示真实进度文案，按钮同时禁用重复操作。 */}
               {busy && (
@@ -1516,7 +2408,11 @@ function WorkspaceHome({
             <div className="source-toolbar">
               <button
                 onClick={() =>
-                  setSource({ ...source, page: Math.max(1, source.page - 1), quote: '' })
+                  setSource({
+                    ...source,
+                    page: Math.max(1, source.page - 1),
+                    quote: '',
+                  })
                 }
                 disabled={source.page <= 1}
               >
@@ -1538,20 +2434,22 @@ function WorkspaceHome({
                 下一页
               </button>
             </div>
-            <div className="segmented">
-              <button
-                className={sourceView === 'recognized' ? 'selected' : ''}
-                onClick={() => setSourceView('recognized')}
-              >
-                识别正文
-              </button>
-              <button
-                className={sourceView === 'original' ? 'selected' : ''}
-                onClick={() => setSourceView('original')}
-              >
-                {sourceDoc.url ? '网页快照' : '原始文件'}
-              </button>
-            </div>
+            {(sourceDoc as { hasOriginalFile?: boolean }).hasOriginalFile !== false && (
+              <div className="segmented">
+                <button
+                  className={sourceView === 'recognized' ? 'selected' : ''}
+                  onClick={() => setSourceView('recognized')}
+                >
+                  识别正文
+                </button>
+                <button
+                  className={sourceView === 'original' ? 'selected' : ''}
+                  onClick={() => setSourceView('original')}
+                >
+                  {sourceDoc.url ? '网页快照' : '原始文件'}
+                </button>
+              </div>
+            )}
             {/* 用户从要求或回答点击来源时，单独展示本次真实引用。 */}
             {source.quote && (
               <blockquote>
@@ -1559,14 +2457,18 @@ function WorkspaceHome({
                 {source.quote}
               </blockquote>
             )}
-            {/* PDF 和图片通过鉴权接口预览，文本按原页序显示。 */}
+            {/* PDF 和图片通过鉴权接口预览，文本按原页序显示；无原文件快照时仅展示识别正文。 */}
             <div className="source-content">
-              {sourceView === 'original' && sourceDoc.mime === 'application/pdf' ? (
+              {sourceView === 'original' &&
+              (sourceDoc as { hasOriginalFile?: boolean }).hasOriginalFile !== false &&
+              sourceDoc.mime === 'application/pdf' ? (
                 <iframe
                   title="PDF 原始通知"
                   src={`/api/workspaces/${current?.id}/files/${sourceDoc.id}#page=${source.page}`}
                 />
-              ) : sourceView === 'original' && sourceDoc.mime.startsWith('image/') ? (
+              ) : sourceView === 'original' &&
+                (sourceDoc as { hasOriginalFile?: boolean }).hasOriginalFile !== false &&
+                sourceDoc.mime.startsWith('image/') ? (
                 <img
                   alt="通知原始图片"
                   src={`/api/workspaces/${current?.id}/files/${sourceDoc.id}`}
@@ -1586,8 +2488,19 @@ function WorkspaceHome({
 
       {/* 任务编辑使用副本，确认后才请求服务器保存并标记已核对。 */}
       {editTask && (
-        <div className="modal-backdrop">
-          <section className="modal compact" role="dialog" aria-modal="true" aria-label="编辑任务">
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setEditTask(undefined);
+          }}
+        >
+          <section
+            className="modal compact"
+            role="dialog"
+            aria-modal="true"
+            aria-label="编辑任务"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="modal-header">
               <h2>确认这一步</h2>
               <button
@@ -1636,7 +2549,10 @@ function WorkspaceHome({
                 <select
                   value={editTask.status}
                   onChange={(e) =>
-                    setEditTask({ ...editTask, status: e.target.value as Task['status'] })
+                    setEditTask({
+                      ...editTask,
+                      status: e.target.value as Task['status'],
+                    })
                   }
                 >
                   <option value="todo">待完成</option>
@@ -1654,7 +2570,8 @@ function WorkspaceHome({
               </label>
               {editTask.date.length > 10 && (
                 <p className="subtle-note">
-                  原日期包含时间 {prettyDate(editTask.date)}。修改日期后按全天任务保存。
+                  原日期包含时间 {prettyDate(editTask.date)}
+                  。修改日期后按全天任务保存。
                 </p>
               )}
               <p className="subtle-note">请核对通知中的节点类型，以及你计划完成准备的日期。</p>
@@ -1669,8 +2586,19 @@ function WorkspaceHome({
 
       {/* 要求核对同时保留原引文，允许修订识别正文但不改原始文件。 */}
       {editField && (
-        <div className="modal-backdrop">
-          <section className="modal compact" role="dialog" aria-modal="true" aria-label="核对要求">
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setEditField(undefined);
+          }}
+        >
+          <section
+            className="modal compact"
+            role="dialog"
+            aria-modal="true"
+            aria-label="核对要求"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="modal-header">
               <h2>核对通知要求</h2>
               <button
@@ -1691,7 +2619,10 @@ function WorkspaceHome({
                   update(
                     await api<Workspace>(`workspaces/${current?.id}/fields/${editField.id}`, {
                       method: 'PATCH',
-                      body: JSON.stringify({ value: editField.value, confirmed: true }),
+                      body: JSON.stringify({
+                        value: editField.value,
+                        confirmed: true,
+                      }),
                     }),
                   );
                   // 关闭要求编辑副本，后续核对需要重新选择。
@@ -1699,6 +2630,23 @@ function WorkspaceHome({
                 });
               }}
             >
+              {editField.type === 'date' && (
+                <label>
+                  快捷设定明确日期（同步更新右侧重要时间）
+                  <input
+                    type="date"
+                    value={(editField.date || '').slice(0, 10)}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setEditField({
+                        ...editField,
+                        date: nextDate,
+                        value: nextDate || editField.value,
+                      });
+                    }}
+                  />
+                </label>
+              )}
               <label>
                 确认后的要求
                 <textarea
@@ -1718,6 +2666,22 @@ function WorkspaceHome({
         </div>
       )}
 
+      {joinDialog && (
+        <JoinDialog
+          initialMode={joinDialogMode}
+          onClose={() => setJoinDialog(false)}
+          onWorkspaceClaimed={async (workspace) => {
+            update(workspace);
+            setActiveId(workspace.id);
+            setTab('overview');
+            setNotice(`已领取教师通知「${workspace.title}」，结构化要求与待办已就绪。`);
+          }}
+          onJoinedWorkspace={async () => {
+            await load();
+            setNotice('队伍与共享事项已同步至工作台。');
+          }}
+        />
+      )}
       {/* 个人条件只使用当前账号资料，保存后触发资格结果指纹刷新。 */}
       {profileDialog && profile && (
         <ProfileDialog
@@ -1728,8 +2692,19 @@ function WorkspaceHome({
       )}
       {/* 修改密码必须验证原密码，新密码使用前后端共用长度规则。 */}
       {passwordDialog && (
-        <div className="modal-backdrop">
-          <section className="modal compact" role="dialog" aria-modal="true" aria-label="修改密码">
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setPasswordDialog(false);
+          }}
+        >
+          <section
+            className="modal compact"
+            role="dialog"
+            aria-modal="true"
+            aria-label="修改密码"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="modal-header">
               <h2>修改密码</h2>
               <button
@@ -1749,7 +2724,10 @@ function WorkspaceHome({
                   // 修改密码提交原密码和新密码，后端负责哈希与撤销旧会话。
                   await api('auth/change-password', {
                     method: 'POST',
-                    body: JSON.stringify({ currentPassword, password: newPassword }),
+                    body: JSON.stringify({
+                      currentPassword,
+                      password: newPassword,
+                    }),
                   });
                   // 更新成功后关闭密码弹窗。
                   setPasswordDialog(false);
@@ -1802,9 +2780,30 @@ function WorkspaceHome({
       )}
       {/* 删除确认固定显示所选事项，确认后才删除关联通知、待办和历史。 */}
       {deleteTarget && (
-        <div className="modal-backdrop">
-          <section className="modal compact" role="dialog" aria-modal="true" aria-label="删除事项">
-            <h2>删除这个事项？</h2>
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!busy) setDeleteTarget(undefined);
+          }}
+        >
+          <section
+            className="modal compact"
+            role="dialog"
+            aria-modal="true"
+            aria-label="删除事项"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2>删除这个事项？</h2>
+              <button
+                className="icon-button"
+                aria-label="关闭删除确认"
+                disabled={!!busy}
+                onClick={() => setDeleteTarget(undefined)}
+              >
+                <X size={20} />
+              </button>
+            </div>
             <p className="subtle-note">
               将删除「{deleteTarget.title}」及其关联通知、待办和问答记录。
             </p>
@@ -1814,7 +2813,7 @@ function WorkspaceHome({
                 {error}
               </p>
             )}
-            <div className="task-actions">
+            <div className="modal-actions">
               <button
                 className="button secondary"
                 disabled={!!busy}
@@ -1828,7 +2827,9 @@ function WorkspaceHome({
                 onClick={() =>
                   run('正在删除', async () => {
                     // 用户确认后才删除所选事项及其关联资料。
-                    await api(`workspaces/${deleteTarget.id}`, { method: 'DELETE' });
+                    await api(`workspaces/${deleteTarget.id}`, {
+                      method: 'DELETE',
+                    });
                     // 删除成功后关闭确认弹窗。
                     setDeleteTarget(undefined);
                     // 关闭旧原文定位，避免切换事项后显示上一份通知。

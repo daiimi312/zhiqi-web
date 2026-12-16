@@ -10,7 +10,9 @@ import { tmpdir } from 'node:os';
 
 test(
   'legacy migration encrypts files, rebuilds indexes and restores the original database for rollback',
-  { skip: !process.env.TEST_MYSQL_URL && 'Requires the dedicated MySQL test database' },
+  {
+    skip: !process.env.TEST_MYSQL_URL && 'Requires the dedicated MySQL test database',
+  },
   async () => {
     assert.ok(new URL(process.env.TEST_MYSQL_URL!).pathname.endsWith('_test'));
     const directory = await mkdtemp(path.join(tmpdir(), 'zhiqi-migration-test-'));

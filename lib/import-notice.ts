@@ -10,7 +10,12 @@ import { analyze } from './ai.ts';
 import type { Workspace, NoticeDocument } from './types.ts';
 
 /** 网站和小程序共用导入流程；调用前必须绑定已验证账号并检查事项归属。 */
-export async function importNotice(workspace: Workspace, form: FormData, idempotent = false) {
+export async function importNotice(
+  workspace: Workspace,
+  form: FormData,
+  idempotent = false,
+  assertOwnerAccess?: () => Promise<void>,
+) {
   const id = workspace.id;
   // 读取上传文件字段，仍需确认实际是 File 对象。
   const file = form.get('file');
@@ -103,7 +108,12 @@ export async function importNotice(workspace: Workspace, form: FormData, idempot
       ...parsed,
       createdAt: new Date().toISOString(),
       ...(web
-        ? { mode: 'web', url: web.url, fetchedAt: web.fetchedAt, retrieval: web.retrieval }
+        ? {
+            mode: 'web',
+            url: web.url,
+            fetchedAt: web.fetchedAt,
+            retrieval: web.retrieval,
+          }
         : {}),
     };
     // 整理要求并生成检索片段，外部服务异常时保留基础提取和警告。
@@ -111,6 +121,7 @@ export async function importNotice(workspace: Workspace, form: FormData, idempot
     document.analysisWarning = analysis.warning;
     // 通过事务把通知、要求和索引一起写入当前用户事项。
     const updated = await mutateWorkspace(id, async (current) => {
+      await assertOwnerAccess?.();
       // 加锁后再次检查数量，防止并发导入绕过五份限制。
       if (current.documents.length >= 5) throw new Error('每个事项最多关联 5 份通知');
       // 并发上传同一内容时只允许一份落库，其余副本由异常清理。

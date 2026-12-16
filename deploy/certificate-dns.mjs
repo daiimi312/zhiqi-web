@@ -54,13 +54,19 @@ try {
   await writeFile(accountPath, accountKey, { flag: 'wx', mode: 0o600 });
 }
 // TLS 验证保持启用；不通过代理劫持或关闭证书检查连接签发机构。
-const client = new acme.Client({ directoryUrl: acme.directory.letsencrypt.production, accountKey });
+const client = new acme.Client({
+  directoryUrl: acme.directory.letsencrypt.production,
+  accountKey,
+});
 // 网络请求设置明确超时，连接异常时及时报错，不让签发命令无限等待。
 acme.axios.defaults.timeout = 30000;
 // 使用当前 Node.js 的标准 Fetch 传输，继续保留完整的 TLS 验证。
 acme.axios.defaults.adapter = 'fetch';
 // 每次签发生成新的网站私钥，账户密钥仍保持不变。
-const [privateKey, csr] = await acme.crypto.createCsr({ commonName: domain, altNames: [domain] });
+const [privateKey, csr] = await acme.crypto.createCsr({
+  commonName: domain,
+  altNames: [domain],
+});
 // DNS 挑战值是供公开解析的验证内容，不包含网站或 ACME 账户私钥。
 const challengeFile = path.join(state, 'challenge.json');
 // 此流程需要维护人员更新 DNS；没有 DNS API 权限时不声称自动续期。
@@ -93,15 +99,22 @@ const parsed = new X509Certificate(certificate);
 if (!parsed.checkHost(domain) || new Date(parsed.validTo).getTime() <= Date.now() + 7 * 86400000)
   throw new Error('签发结果的域名或有效期不符合要求');
 // 比较公钥，防止证书与另一份私钥意外混用。
-const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+const publicKey = createPublicKey(privateKey).export({
+  type: 'spki',
+  format: 'der',
+});
 if (!parsed.publicKey.export({ type: 'spki', format: 'der' }).equals(publicKey))
   throw new Error('证书与私钥不匹配');
 // 每次签发写入独立版本目录，完整写入后才切换正在使用的链接。
 const version = path.join('versions', randomUUID());
 const directory = path.join(certificates, version);
 await mkdir(directory, { recursive: true, mode: 0o700 });
-await writeFile(path.join(directory, 'privkey.pem'), privateKey, { mode: 0o600 });
-await writeFile(path.join(directory, 'fullchain.pem'), certificate, { mode: 0o644 });
+await writeFile(path.join(directory, 'privkey.pem'), privateKey, {
+  mode: 0o600,
+});
+await writeFile(path.join(directory, 'fullchain.pem'), certificate, {
+  mode: 0o644,
+});
 // 恢复系统标准证书标签，不关闭 SELinux 或扩大目录访问权限。
 if (installNginx) execFileSync('/usr/sbin/restorecon', ['-RF', certificates]);
 let previous;
@@ -118,7 +131,9 @@ try {
   // 只有完整配置检查通过时才重载，不中断已有网站连接。
   if (installNginx) {
     execFileSync('/usr/sbin/nginx', ['-t'], { stdio: 'inherit' });
-    execFileSync('/usr/bin/systemctl', ['reload', 'nginx'], { stdio: 'inherit' });
+    execFileSync('/usr/bin/systemctl', ['reload', 'nginx'], {
+      stdio: 'inherit',
+    });
   }
 } catch (error) {
   // 安装失败恢复旧链接，让运行中的 Nginx 继续使用旧证书。

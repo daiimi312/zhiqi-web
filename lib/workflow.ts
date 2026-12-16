@@ -31,7 +31,11 @@ const tools = [
       name: 'check_eligibility',
       description:
         '根据当前账号已保存的个人条件与当前事项原文逐项核对资格，区分符合、不符合、缺少信息和需人工确认。不能指定用户或事项 ID。',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      parameters: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
     },
   },
   {
@@ -42,7 +46,9 @@ const tools = [
         '检索当前事项的通知原文。可将用户问题改写为具体的报名、材料、资格、日期关键词。返回带编号的原文片段。',
       parameters: {
         type: 'object',
-        properties: { query: { type: 'string', description: '2—500 字的检索问题或关键词' } },
+        properties: {
+          query: { type: 'string', description: '2—500 字的检索问题或关键词' },
+        },
         required: ['query'],
         additionalProperties: false,
       },
@@ -54,7 +60,11 @@ const tools = [
       name: 'compare_deadlines',
       description:
         '核对当前事项所有通知的日期，检查同类时间差异、缺失年份与待确认信息。只读，不替用户选择截止时间。',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      parameters: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
     },
   },
   {
@@ -63,7 +73,11 @@ const tools = [
       name: 'draft_action_plan',
       description:
         '依据通知要求和已存在待办生成准备清单草稿。只返回建议，不写入清单、不报名、不发送消息。用户需在界面确认加入。',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      parameters: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
     },
   },
 ];
@@ -169,7 +183,10 @@ export async function workflowAnswer(
         // 不把未核验片段提供给后续生成步骤。
         return number ? [{ number, ...source }] : [];
       });
-      return { results, strategy: '中文双字词与英文分词 BM25 + 模型检索改写；范围限当前事项' };
+      return {
+        results,
+        strategy: '中文双字词与英文分词 BM25 + 模型检索改写；范围限当前事项',
+      };
     }
     // 其他工具只接受空对象，拒绝夹带用户 ID 等额外参数。
     z.object({}).strict().parse(input);
@@ -184,7 +201,11 @@ export async function workflowAnswer(
         };
       // 调用真实原文核对和本地条件比较，不直接采用生成式资格结论。
       const result = await checkEligibility(
-        { documents, fields: options.fields, analysisWarning: options.analysisWarning },
+        {
+          documents,
+          fields: options.fields,
+          analysisWarning: options.analysisWarning,
+        },
         options.profile || emptyProfile(),
       );
       // 任何条件缺少有效引用都会降低结果完整性。
@@ -255,7 +276,11 @@ export async function workflowAnswer(
           })),
         resolution: '同赛段同一时间节点存在不同日期，须结合原文核对，不能自动采用其中一个',
       }));
-      return { dates, conflicts, uncertain: dates.filter((date) => !date.date) };
+      return {
+        dates,
+        conflicts,
+        uncertain: dates.filter((date) => !date.date),
+      };
     }
     // 行动工具只返回待确认草稿，不写清单也不执行报名。
     if (name === 'draft_action_plan') {
@@ -369,7 +394,11 @@ export async function workflowAnswer(
       // 保存真实工具结果，最终回答据此组织。
       notes.push({ tool: call.function.name, result: output });
       // 将输出关联原调用 ID，供下一轮规划读取。
-      messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(output) });
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content: JSON.stringify(output),
+      });
       emit({
         id,
         label,
@@ -415,7 +444,12 @@ export async function workflowAnswer(
       detail: '已检索当前通知原文',
     });
   }
-  emit({ id: 'planning', label: '核对问题', status: 'done', detail: `资料核对已完成` });
+  emit({
+    id: 'planning',
+    label: '核对问题',
+    status: 'done',
+    detail: `资料核对已完成`,
+  });
   // 没有真实来源就说明资料不足，不继续编写结论。
   if (!sources.length)
     return {

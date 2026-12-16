@@ -59,7 +59,11 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
   t.mock.method(nodemailer, 'createTransport', (() => ({
     sendMail: async (mail: { to: string; text: string }) => {
       outbox.push(mail);
-      return { accepted: smtpAccepts ? [mail.to] : [], rejected: [], messageId: 'test-message' };
+      return {
+        accepted: smtpAccepts ? [mail.to] : [],
+        rejected: [],
+        messageId: 'test-message',
+      };
     },
     close: () => {},
   })) as unknown as typeof nodemailer.createTransport);
@@ -83,21 +87,30 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
                   {
                     id: 'account-probe',
                     type: 'function',
-                    function: { name: 'deployment_probe', arguments: '{"ok":true}' },
+                    function: {
+                      name: 'deployment_probe',
+                      arguments: '{"ok":true}',
+                    },
                   },
                 ],
               },
             },
           ],
         });
-      return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] });
+      return Response.json({
+        choices: [{ message: { content: '{"ok":true}' } }],
+      });
     },
   );
   const auth = (action: string, body: unknown, cookie = '') =>
     handleAuth(
       new Request(`http://localhost/api/auth/${action}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-real-ip': randomUUID(), Cookie: cookie },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-real-ip': randomUUID(),
+          Cookie: cookie,
+        },
         body: JSON.stringify(body),
       }),
       action,
@@ -133,7 +146,9 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
     });
     assert.equal(initialized.status, 200);
     setupId = (await currentUser(
-      new Request('http://localhost', { headers: { Cookie: cookie(initialized) } }),
+      new Request('http://localhost', {
+        headers: { Cookie: cookie(initialized) },
+      }),
     ))!.id;
     await t.test('registration and account recovery accept email addresses only', async () => {
       assert.equal(normalizeEmail('  Owner@Example.com  '), 'owner@example.com');
@@ -141,7 +156,12 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       for (const contact of ['13800138000', '+86 13800138000']) {
         for (const action of ['code', 'register', 'recover-username', 'reset-password']) {
           await assert.rejects(
-            auth(action, { contact, purpose: 'register', username: 'phone_' + suffix, password }),
+            auth(action, {
+              contact,
+              purpose: 'register',
+              username: 'phone_' + suffix,
+              password,
+            }),
             (error: unknown) =>
               error instanceof AuthError && error.status === 400 && error.message.includes('邮箱'),
           );
@@ -162,7 +182,10 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
           process.env.SMTP_USER = 'user@example.com';
           process.env.SMTP_PASS = 'test-authorization';
           assert.equal((await deliveryConfigured()).email, true);
-          const delivered = await auth('code', { contact, purpose: 'register' });
+          const delivered = await auth('code', {
+            contact,
+            purpose: 'register',
+          });
           const proof = await delivered.json();
           assert.equal(delivered.status, 200);
           assert.equal(
@@ -244,19 +267,34 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
         await assert.rejects(auth('register', { username, contact: email, password }), /验证码/);
         const challenge = await code(email, 'register');
         await assert.rejects(
-          auth('register', { ...challenge, contact: otherEmail, username, password }),
+          auth('register', {
+            ...challenge,
+            contact: otherEmail,
+            username,
+            password,
+          }),
           /验证码/,
         );
-        const registered = await auth('register', { ...challenge, username, password });
+        const registered = await auth('register', {
+          ...challenge,
+          username,
+          password,
+        });
         assert.match(registered.headers.get('set-cookie')!, /HttpOnly; SameSite=Strict/);
         const user = await currentUser(
-          new Request('http://localhost', { headers: { Cookie: cookie(registered) } }),
+          new Request('http://localhost', {
+            headers: { Cookie: cookie(registered) },
+          }),
         );
         firstId = user!.id;
         assert.equal(user!.username, username);
         assert.equal(user!.contactVerified, true);
         await assert.rejects(
-          auth('register', { ...challenge, username: username + '_retry', password }),
+          auth('register', {
+            ...challenge,
+            username: username + '_retry',
+            password,
+          }),
           /验证码/,
         );
         const stored = (await query('SELECT * FROM users WHERE id=?', [firstId]))[0];
@@ -271,7 +309,11 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       async () => {
         delete process.env.SMTP_URL;
         await assert.rejects(
-          auth('register', { username: username.toUpperCase(), contact: otherEmail, password }),
+          auth('register', {
+            username: username.toUpperCase(),
+            contact: otherEmail,
+            password,
+          }),
           (e: unknown) => e instanceof AuthError && e.status === 409,
         );
         const registered = await auth('register', {
@@ -280,7 +322,9 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
           password: 'a',
         });
         const user = await currentUser(
-          new Request('http://localhost', { headers: { Cookie: cookie(registered) } }),
+          new Request('http://localhost', {
+            headers: { Cookie: cookie(registered) },
+          }),
         );
         secondId = user!.id;
         assert.equal(user!.contactVerified, false);
@@ -310,7 +354,12 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
         await withOwner(firstId, async () => {
           await saveWorkspace(workspace);
           await insertChunks(workspaceId, [
-            { id: 'chunk', documentId: 'doc', page: 1, text: 'Private chunk marker' },
+            {
+              id: 'chunk',
+              documentId: 'doc',
+              page: 1,
+              text: 'Private chunk marker',
+            },
           ]);
         });
         for (const action of [
@@ -414,14 +463,23 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
       const proof = await code(email, 'recover');
       await auth('reset-password', { ...proof, password: recoveredPassword });
       assert.equal(
-        await currentUser(new Request('http://localhost', { headers: { Cookie: cookie(old) } })),
+        await currentUser(
+          new Request('http://localhost', {
+            headers: { Cookie: cookie(old) },
+          }),
+        ),
         null,
       );
       await assert.rejects(auth('login', { identifier: username, password }), /账号或密码/);
-      const updated = await auth('login', { identifier: username, password: recoveredPassword });
+      const updated = await auth('login', {
+        identifier: username,
+        password: recoveredPassword,
+      });
       assert.ok(
         await currentUser(
-          new Request('http://localhost', { headers: { Cookie: cookie(updated) } }),
+          new Request('http://localhost', {
+            headers: { Cookie: cookie(updated) },
+          }),
         ),
       );
       for (const value of ['', 'a'.repeat(21)]) {
@@ -439,32 +497,46 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
         { currentPassword: recoveredPassword, password: 'x' },
         cookie(updated),
       );
-      const shortLogin = await auth('login', { identifier: username, password: 'x' });
+      const shortLogin = await auth('login', {
+        identifier: username,
+        password: 'x',
+      });
       assert.equal(
         await currentUser(
-          new Request('http://localhost', { headers: { Cookie: cookie(updated) } }),
+          new Request('http://localhost', {
+            headers: { Cookie: cookie(updated) },
+          }),
         ),
         null,
       );
       const shortReset = await code(email, 'recover');
       await auth('reset-password', { ...shortReset, password: 'y' });
-      const resetLogin = await auth('login', { identifier: username, password: 'y' });
+      const resetLogin = await auth('login', {
+        identifier: username,
+        password: 'y',
+      });
       assert.equal(
         await currentUser(
-          new Request('http://localhost', { headers: { Cookie: cookie(shortLogin) } }),
+          new Request('http://localhost', {
+            headers: { Cookie: cookie(shortLogin) },
+          }),
         ),
         null,
       );
       assert.equal(
         await currentUser(
-          new Request('http://localhost', { headers: { Cookie: cookie(changed) } }),
+          new Request('http://localhost', {
+            headers: { Cookie: cookie(changed) },
+          }),
         ),
         null,
       );
       await auth('logout', {}, cookie(resetLogin));
       assert.equal(
         await currentUser(
-          new Request('http://localhost', { headers: { Cookie: cookie(resetLogin) } }),
+          new Request('http://localhost', {
+            headers: { Cookie: cookie(resetLogin) },
+          }),
         ),
         null,
       );

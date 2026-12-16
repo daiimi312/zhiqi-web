@@ -138,5 +138,9 @@ export async function handleMailSettings(request: Request) {
   if (request.method === 'POST')
     return reply({ verified: true, message: '连接和认证正常，尚未保存' });
   await writeSiteSetting('mail', environment);
-  return reply({ saved: true, message: '发件邮箱已保存', settings: mailSettingsView(environment) });
+  return reply({
+    saved: true,
+    message: '发件邮箱已保存',
+    settings: mailSettingsView(environment),
+  });
 }

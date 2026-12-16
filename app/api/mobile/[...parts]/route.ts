@@ -1,16 +1,23 @@
 import { GET as business } from '@/app/api/[...parts]/route';
 import { mobileGateway } from '@/lib/mobile';
 import { currentUser, AuthError, rateLimit } from '@/lib/auth';
-import { mobileWorkspace } from '@/lib/mobile-view';
-import { withOwner, getWorkspace } from '@/lib/store';
+import { mobileWorkspace, mobileWorkspacePage } from '@/lib/mobile-view';
+import {
+  canUseWorkspaceOwnerOperations,
+  linkUnassignedWorkspaces,
+  teamWorkspaceScope,
+  withOwner,
+} from '@/lib/store';
 import { conflictingDates, dateConflictKey, dateDisplayLabel } from '@/lib/notice-rules';
 import type { Workspace } from '@/lib/types';
 import { createImport, readImports, removeImport } from '@/lib/import-jobs';
+import { P1Error } from '@/lib/p1';
+import { readJson, unexpectedApiError } from '@/lib/api-errors';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 // 适配层统一处理令牌，已有接口继续执行原来的来源、账号与事项归属检查。
-const handler = mobileGateway(async (request, context) => {
+const gateway = mobileGateway(async (request, context) => {
   const { parts } = await context.params;
   if (
     parts[0] === 'workspaces' &&
@@ -21,18 +28,12 @@ const handler = mobileGateway(async (request, context) => {
     const user = await currentUser(request);
     if (!user) return Response.json({ error: '请先登录' }, { status: 401 });
     try {
-      const item = await withOwner(user.id, () => getWorkspace(parts[1]));
-      const document = item.documents.find((doc) => doc.id === parts[3]);
       const page = Number(new URL(request.url).searchParams.get('page') || 1);
-      if (!document || !Number.isInteger(page) || page < 1 || page > document.pages.length)
-        return Response.json({ error: '原文页不存在' }, { status: 404 });
-      return Response.json({
-        document: mobileWorkspace(item).documents.find((doc) => doc.id === document.id),
-        page,
-        text: document.pages[page - 1],
-      });
-    } catch {
-      return Response.json({ error: '原文不存在' }, { status: 404 });
+      return Response.json(await mobileWorkspacePage(parts[1], parts[3], page, user.id));
+    } catch (error) {
+      if (error instanceof P1Error)
+        return Response.json({ error: '原文不存在' }, { status: error.status });
+      throw error;
     }
   }
   if (parts[0] !== 'workspaces' || parts[2] !== 'imports') {
@@ -46,7 +47,7 @@ const handler = mobileGateway(async (request, context) => {
           ...item,
           documents: mobileWorkspace(item).documents,
           fields: [],
-          messages: [],
+          ...(Object.hasOwn(item, 'messages') ? { messages: [] } : {}),
         })),
       );
     }
@@ -79,6 +80,10 @@ const handler = mobileGateway(async (request, context) => {
     if (parts.length > 4 || !parts[1]) return json({ error: '接口不存在' }, 404);
     const user = await currentUser(request);
     if (!user) throw new AuthError();
+    await linkUnassignedWorkspaces(user.id);
+    const scope = await teamWorkspaceScope(parts[1], user.id);
+    if (!canUseWorkspaceOwnerOperations(scope, user.id))
+      return json({ error: '事项不存在或已删除' }, 404);
     return await withOwner(user.id, async () => {
       if (request.method === 'GET') return json(await readImports(user.id, parts[1], parts[3]));
       if (request.method === 'DELETE' && parts[3])
@@ -90,9 +95,12 @@ const handler = mobileGateway(async (request, context) => {
           return json({ error: '文件超过 20 MB' }, 413);
         const form = new FormData();
         if (request.headers.get('content-type')?.includes('application/json')) {
-          const input = await request.json();
+          const input = await readJson(request);
+          if (!input || typeof input !== 'object' || Array.isArray(input))
+            return json({ error: '导入参数无效' }, 400);
           for (const key of ['name', 'url', 'text'])
-            if (typeof input[key] === 'string') form.set(key, input[key]);
+            if (typeof (input as Record<string, unknown>)[key] === 'string')
+              form.set(key, (input as Record<string, string>)[key]);
         } else {
           const uploaded = await request.formData();
           for (const key of ['name', 'url', 'text', 'file']) {
@@ -106,15 +114,14 @@ const handler = mobileGateway(async (request, context) => {
     });
   } catch (error) {
     if (error instanceof AuthError) return json({ error: error.message }, error.status);
-    return json(
-      {
-        error:
-          error instanceof Error && error.message.includes('不存在')
-            ? '事项不存在'
-            : '暂时无法处理，请稍后重试',
-      },
-      400,
-    );
+    return unexpectedApiError(request, error);
   }
 });
+const handler: typeof gateway = async (request, context) => {
+  try {
+    return await gateway(request, context);
+  } catch (error) {
+    return unexpectedApiError(request, error);
+  }
+};
 export { handler as GET, handler as POST, handler as PUT, handler as PATCH, handler as DELETE };

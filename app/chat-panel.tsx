@@ -75,7 +75,7 @@ const HistoryMessage = memo(function HistoryMessage({
       <span className="message-avatar">
         {message.role === 'user' ? '我' : <Sparkles size={15} />}
       </span>
-      <div>
+      <div className="message-bubble">
         <small>{message.role === 'user' ? '你的问题' : '通知答复'}</small>
         {message.steps && <Steps steps={message.steps} />}
         <p>{message.text}</p>
@@ -84,7 +84,8 @@ const HistoryMessage = memo(function HistoryMessage({
           <div className="citations">
             {message.sources.map((source, i) => (
               <button key={i} onClick={() => onSource(source)}>
-                [{i + 1}] {source.name} · 第 {source.page} 页<ArrowUpRight size={11} />
+                [{i + 1}] {source.name} · 第 {source.page} 页
+                <ArrowUpRight size={11} />
               </button>
             ))}
           </div>
@@ -112,7 +113,7 @@ const HistoryMessage = memo(function HistoryMessage({
               ))}
             </ul>
             <button
-              className="button secondary small"
+              className={`button small ${message.adopted ? 'adopted-btn' : 'secondary'}`}
               disabled={disabled || message.adopted}
               onClick={() => onAdopt(message.id)}
             >
@@ -319,7 +320,7 @@ export default function ChatPanel({ workspace, onWorkspace, onSource }: Props) {
           <>
             <article className="message user">
               <span className="message-avatar">我</span>
-              <div>
+              <div className="message-bubble">
                 <small>你的问题</small>
                 <p>{pending}</p>
               </div>
@@ -328,7 +329,7 @@ export default function ChatPanel({ workspace, onWorkspace, onSource }: Props) {
               <span className="message-avatar">
                 <Sparkles size={15} />
               </span>
-              <div>
+              <div className="message-bubble">
                 <small>
                   <LoaderCircle size={11} className="spin" /> 正在回答
                 </small>

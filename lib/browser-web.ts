@@ -7,7 +7,9 @@ export function publicTrack(input: string) {
       source.username ||
       source.password ||
       source.port ||
-      !['www.boxuegu.com', 'boxuegu.com'].includes(source.hostname) ||
+      !['www.boxuegu.com', 'boxuegu.com', 'm.boxuegu.com', 'xuexi.boxuegu.com'].includes(
+        source.hostname,
+      ) ||
       !/^\/matchTrack\/detail\/?$/.test(source.pathname)
     )
       return undefined;
@@ -17,7 +19,10 @@ export function publicTrack(input: string) {
     const endpoint = new URL(
       'https://gateway.boxuegu.com/portal-marketing/competition/track/detail',
     );
-    endpoint.search = new URLSearchParams({ id, includeDetail: 'true' }).toString();
+    endpoint.search = new URLSearchParams({
+      id,
+      includeDetail: 'true',
+    }).toString();
     return { id, source: source.href, endpoint: endpoint.href };
   } catch {
     return undefined;

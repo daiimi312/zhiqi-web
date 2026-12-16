@@ -29,7 +29,15 @@ test('服务遗漏共同在读条件时仍用真实原文补齐，不能只凭�
         {
           message: {
             content: JSON.stringify({
-              fields: [{ type: 'eligibility', label: '队伍人数', value: quote, page: 1, quote }],
+              fields: [
+                {
+                  type: 'eligibility',
+                  label: '队伍人数',
+                  value: quote,
+                  page: 1,
+                  quote,
+                },
+              ],
             }),
           },
         },
@@ -143,7 +151,10 @@ test('某个批次服务失败时保留其他批次成功结果，仅对失败�
   const pages = Array.from({ length: 7 }, (_, i) => `材料要求：第${i + 1}页测试材料。`);
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
     const request = JSON.parse(String(init.body));
-    const batch = JSON.parse(request.messages[1].content) as { page: number; text: string }[];
+    const batch = JSON.parse(request.messages[1].content) as {
+      page: number;
+      text: string;
+    }[];
     if (batch.some((part) => part.page === 7)) return new Response('', { status: 503 });
     return Response.json({
       choices: [
@@ -199,15 +210,28 @@ test('AI extraction processes beyond 80000 characters and 60 fields with grounde
   const requested: number[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
     const request = JSON.parse(String(init.body));
-    const batch = JSON.parse(request.messages[1].content) as { page: number; text: string }[];
+    const batch = JSON.parse(request.messages[1].content) as {
+      page: number;
+      text: string;
+    }[];
     const fields = batch.flatMap((part) => {
       requested.push(part.page);
       const quote = part.text.match(/材料要求：第\d+页测试材料。/)?.[0];
       return quote
-        ? [{ type: 'material', label: '材料要求', value: quote, page: part.page, quote }]
+        ? [
+            {
+              type: 'material',
+              label: '材料要求',
+              value: quote,
+              page: part.page,
+              quote,
+            },
+          ]
         : [];
     });
-    return Response.json({ choices: [{ message: { content: JSON.stringify({ fields }) } }] });
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify({ fields }) } }],
+    });
   });
   const document = doc(
     Array.from(
@@ -363,7 +387,12 @@ test('questions rebuild a missing index and do not invent personal registration 
     Response.json({
       choices: [
         {
-          message: { content: JSON.stringify({ answer: '视频为三分钟 MP4。[1]', citations: [1] }) },
+          message: {
+            content: JSON.stringify({
+              answer: '视频为三分钟 MP4。[1]',
+              citations: [1],
+            }),
+          },
         },
       ],
     }),
@@ -386,7 +415,10 @@ test('a failed tool workflow returns clearly labeled source excerpts instead of 
   t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 503 }));
   t.mock.method(console, 'error', () => undefined);
   const document = doc(['视频要求：MP4格式，三分钟。']);
-  const result = await answer('视频要求', [], [document], { fields: [], tasks: [] });
+  const result = await answer('视频要求', [], [document], {
+    fields: [],
+    tasks: [],
+  });
   assert.equal(result.mode, '原文摘录');
   assert.ok(result.sources[0].quote.includes('三分钟'));
   assert.ok(result.steps);
@@ -413,7 +445,10 @@ test('connection timeouts preserve completed workflow steps and do not pretend c
                 {
                   id: 'search',
                   type: 'function',
-                  function: { name: 'search_notices', arguments: '{"query":"视频要求"}' },
+                  function: {
+                    name: 'search_notices',
+                    arguments: '{"query":"视频要求"}',
+                  },
                 },
               ],
             },
@@ -423,7 +458,9 @@ test('connection timeouts preserve completed workflow steps and do not pretend c
     // 模拟 TCP 多地址连接超时，不把底层错误正文或配置值放入返回内容。
     throw new TypeError('fetch failed', {
       cause: new AggregateError([
-        Object.assign(new Error('private transport detail'), { code: 'ETIMEDOUT' }),
+        Object.assign(new Error('private transport detail'), {
+          code: 'ETIMEDOUT',
+        }),
       ]),
     });
   });

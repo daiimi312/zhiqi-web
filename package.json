@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/prepare-runtime.mjs",
     "dev": "next dev --hostname 127.0.0.1",
+    "prestart": "node scripts/prepare-runtime.mjs",
     "build": "next build",
     "start": "next start --hostname 0.0.0.0 --port 3000",
     "typecheck": "tsc --noEmit",
@@ -16,17 +18,26 @@
     "format": "prettier --write app lib scripts tests deploy next.config.ts package.json",
     "format:check": "prettier --check app lib scripts tests deploy next.config.ts package.json",
     "deploy": "node scripts/deploy.mjs",
-    "deploy:status": "node scripts/deploy.mjs --status"
+    "deploy:status": "node scripts/deploy.mjs --status",
+    "runtime:check": "node scripts/prepare-runtime.mjs",
+    "miniprogram:check": "npm --prefix miniprogram run check",
+    "miniprogram:connect": "npm --prefix miniprogram run connect",
+    "reminders:run": "node --experimental-strip-types scripts/remind.mjs"
   },
   "dependencies": {
+    "@napi-rs/canvas": "1.2.1",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
     "cheerio": "^1.2.0",
     "ipaddr.js": "^2.5.0",
     "lucide-react": "^0.577.0",
     "mysql2": "^3.24.6",
     "next": "16.4.6",
     "nodemailer": "^10.5.0",
+    "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "tesseract.js": "7.0.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {

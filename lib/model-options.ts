@@ -68,7 +68,9 @@ export type ModelForm = {
   visionModel: string;
 };
 // 返回已有设置时只提供密钥存在标记，不能把真实密钥回填浏览器。
-export type ModelSettingsView = Omit<ModelForm, 'apiKey'> & { hasApiKey: boolean };
+export type ModelSettingsView = Omit<ModelForm, 'apiKey'> & {
+  hasApiKey: boolean;
+};
 export const emptyModelForm = (): ModelForm => ({
   provider: 'deepseek',
   baseUrl: modelProviders[0].baseUrl,

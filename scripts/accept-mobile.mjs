@@ -7,7 +7,12 @@ import { textPdf } from '../tests/fixtures/pdf.ts';
 const base = process.env.TEST_BASE_URL;
 assert.ok(base && new URL(base).protocol === 'https:', '请指定实际 HTTPS 地址');
 assert.ok(process.env.TEST_USERNAME && process.env.TEST_PASSWORD, '请通过环境变量提供测试凭据');
-const report = { checkedAt: new Date().toISOString(), base, checks: [], cleanup: [] };
+const report = {
+  checkedAt: new Date().toISOString(),
+  base,
+  checks: [],
+  cleanup: [],
+};
 const created = [];
 let token = '';
 async function call(path, method = 'GET', body, headers = {}, mobile = true) {
@@ -31,7 +36,12 @@ async function check(name, action) {
   const start = Date.now();
   try {
     const evidence = await action();
-    report.checks.push({ name, passed: true, milliseconds: Date.now() - start, ...evidence });
+    report.checks.push({
+      name,
+      passed: true,
+      milliseconds: Date.now() - start,
+      ...evidence,
+    });
     console.log('PASS', name);
   } catch (error) {
     // 不记录原始 HTTP 响应或登录对象，报告只保留安全的断言消息。
@@ -41,7 +51,9 @@ async function check(name, action) {
   }
 }
 async function importNotice(kind) {
-  const item = await json('workspaces', 'POST', { title: `临时验收-${kind}-${Date.now()}` });
+  const item = await json('workspaces', 'POST', {
+    title: `临时验收-${kind}-${Date.now()}`,
+  });
   created.push(item.id);
   let body;
   if (kind === 'PDF') {
@@ -104,7 +116,11 @@ try {
   assert.ok(token, '登录未成功，停止后续检查');
   await check('跨站来源和管理员配置接口被拒绝', async () => {
     assert.equal(
-      (await call('workspaces', 'GET', undefined, { Origin: 'https://foreign.example' })).status,
+      (
+        await call('workspaces', 'GET', undefined, {
+          Origin: 'https://foreign.example',
+        })
+      ).status,
       403,
     );
     assert.equal((await call('settings/model')).status, 404);

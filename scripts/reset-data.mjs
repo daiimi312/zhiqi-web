@@ -31,10 +31,44 @@ if (dataDir === path.parse(dataDir).root || dataDir === process.cwd()) {
 
 // 只删除这里明确列出的业务表，不删除系统库或其他应用表。
 const tables = [
+  'teacher_applications',
+  'team_teachers',
+  'team_workspaces',
+  'dissolved_team_personal_workspaces',
+  'account_email_locks',
+  'pack_annotations',
+  'pack_exports',
+  'pack_versions',
+  'packs',
+  'materials',
+  'verification_reports',
+  'workspace_members',
+  'team_notice_receipts',
+  'team_notice_claims',
+  'competition_notice_templates',
+  'competition_notice_bodies',
+  'competition_notices',
+  'legacy_class_migrations',
+  'legacy_class_competitions',
+  'competition_teams',
+  'team_members',
+  'teams',
+  'competition_collaborators',
+  'competitions',
+  'notice_receipts',
+  'notice_claims',
+  'notice_templates',
+  'notice_collaborators',
+  'teacher_notices',
+  'invitations',
+  'class_members',
+  'classes',
+  'audit_events',
   'import_jobs',
   'user_chunks',
   'user_workspaces',
   'user_profiles',
+  'admin_sessions',
   'sessions',
   'challenges',
   'rate_limits',
@@ -57,7 +91,10 @@ try {
       await query(`DELETE FROM ${table}`);
     }
     // 清空账号时解除旧管理员绑定，发件服务作为全局配置继续保留。
-    await query('DELETE FROM site_settings WHERE id=?', ['installation']);
+    await query('DELETE FROM site_settings WHERE id IN (?,?)', [
+      'installation',
+      'competition_cutover',
+    ]);
     if (actual === 'local') {
       const [setting] = await query('SELECT body FROM site_settings WHERE id=?', ['mail']);
       mailConfigurationCiphertext = setting?.body;
@@ -86,4 +123,10 @@ if (actual === 'local' && typeof mailConfigurationCiphertext === 'string') {
   }
 }
 // 输出目标库和删除统计，清空后不会创建默认账号。
-console.log(JSON.stringify({ database: actual, removed: counts, defaultAccountsCreated: 0 }));
+console.log(
+  JSON.stringify({
+    database: actual,
+    removed: counts,
+    defaultAccountsCreated: 0,
+  }),
+);

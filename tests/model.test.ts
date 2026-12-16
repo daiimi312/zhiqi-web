@@ -33,7 +33,9 @@ test('暂时断连只重连一次并共用超时预算，取消和已有错误�
     return Response.json({ ok: true });
   });
   await withModel(value, async () => {
-    assert.deepEqual(await (await chatRequest({ messages: [] })).json(), { ok: true });
+    assert.deepEqual(await (await chatRequest({ messages: [] })).json(), {
+      ok: true,
+    });
     assert.equal(calls, 2);
     assert.equal(signals[0], signals[1]);
     for (const [mode, expected] of [
@@ -60,7 +62,11 @@ test('响应头之后的正文断流只补读一次，不把半份结果传给�
         new ReadableStream({
           start(controller) {
             controller.enqueue(new TextEncoder().encode('{"choices":['));
-            controller.error(new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } }));
+            controller.error(
+              new TypeError('terminated', {
+                cause: { code: 'UND_ERR_SOCKET' },
+              }),
+            );
           },
         }),
       );
@@ -84,7 +90,11 @@ test('响应头之后的正文断流只补读一次，不把半份结果传给�
 });
 
 test('providers isolate private parameters and keep credentials scoped across concurrent requests', async (t) => {
-  const seen: { host: string; authorization: string; body: Record<string, unknown> }[] = [];
+  const seen: {
+    host: string;
+    authorization: string;
+    body: Record<string, unknown>;
+  }[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string | URL | Request, options?: RequestInit) => {
     await Promise.resolve();
     seen.push({

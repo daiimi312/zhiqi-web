@@ -1,7 +1,14 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { AlertCircle, ClipboardCheck, LoaderCircle, Pencil } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowUpRight,
+  ClipboardCheck,
+  FileText,
+  LoaderCircle,
+  Pencil,
+} from 'lucide-react';
 import { eligibilityLabels } from '@/lib/profile-fields';
 import type {
   EligibilityCheck,
@@ -158,7 +165,9 @@ export default function EligibilityPanel({
           {item.actual} · 要求：{item.expected}
         </p>
         <button className="source-link" onClick={() => onSource(item.source)}>
+          <FileText size={12} />
           原文 · 第 {item.source.page} 页
+          <ArrowUpRight size={12} />
         </button>
       </article>
     );

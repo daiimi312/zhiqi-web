@@ -2,7 +2,7 @@
 
 // 设置页面只接收脱敏状态；API Key 和当前密码只在本次表单内存中存在。
 import { useEffect, useState } from 'react';
-import { X, LoaderCircle } from 'lucide-react';
+import { Cpu, X, LoaderCircle } from 'lucide-react';
 import ModelFields from './model-fields';
 import { emptyModelForm, type ModelForm, type ModelSettingsView } from '@/lib/model-options';
 
@@ -76,18 +76,27 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
         aria-labelledby="model-settings-title"
       >
         <div className="modal-header">
-          <h2 id="model-settings-title">模型服务设置</h2>
+          <div>
+            <span className="eyebrow">
+              <Cpu size={14} />
+              模型设置
+            </span>
+            <h2 id="model-settings-title">模型服务设置</h2>
+          </div>
           <button
             className="icon-button"
             aria-label="关闭模型设置"
             disabled={busy}
             onClick={onClose}
           >
-            <X size={22} />
+            <X size={20} />
           </button>
         </div>
         {loading ? (
-          <p role="status">正在读取</p>
+          <div className="small-empty" role="status">
+            <LoaderCircle className="spin" />
+            正在读取
+          </div>
         ) : (
           <form onSubmit={submit}>
             <ModelFields
@@ -117,17 +126,23 @@ export default function ModelSettingsDialog({ onClose }: { onClose: () => void }
                 {error}
               </p>
             )}
-            {message && <p role="status">{message}</p>}
-            <button className="button primary" disabled={busy || !saved}>
-              {busy ? (
-                <>
-                  <LoaderCircle size={16} className="spin" />
-                  正在验证并保存
-                </>
-              ) : (
-                '验证并保存'
-              )}
-            </button>
+            {message && (
+              <p className="auth-message" role="status">
+                {message}
+              </p>
+            )}
+            <div className="modal-actions">
+              <button className="button primary full" disabled={busy || !saved}>
+                {busy ? (
+                  <>
+                    <LoaderCircle size={16} className="spin" />
+                    正在验证并保存
+                  </>
+                ) : (
+                  '验证并保存'
+                )}
+              </button>
+            </div>
           </form>
         )}
       </section>

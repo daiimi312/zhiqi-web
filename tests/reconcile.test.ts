@@ -8,7 +8,12 @@ const field: Field = {
   label: '参赛对象',
   value: '已确认内容',
   confirmed: true,
-  source: { documentId: 'doc', page: 1, name: '通知', quote: '全日制在校本科生' },
+  source: {
+    documentId: 'doc',
+    page: 1,
+    name: '通知',
+    quote: '全日制在校本科生',
+  },
 };
 test('重新整理保留人工确认，仅在标签和来源一致时复用旧 ID', () => {
   const extracted = ['学历', '学习形式', '学籍状态'].map((label, i) => ({

@@ -19,12 +19,18 @@ if (process.argv.includes('--status')) {
   // 使用受限部署连接读取状态，不需要远程交互终端。
   run('ssh', ['deploy-server', 'zhiqi-status']);
 } else {
+  // 发布前先确认 PDF 与 OCR 运行依赖可用，缺失时按项目锁文件自动准备。
+  run(process.execPath, ['scripts/prepare-runtime.mjs']);
   // 发布前检查工作区，避免上传版本与本机可见修改不一致。
-  const dirty = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' });
+  const dirty = execFileSync('git', ['status', '--porcelain'], {
+    encoding: 'utf8',
+  });
   // 有未提交文件就停止，确保发布内容能够用提交号准确追溯。
   if (dirty.trim()) throw new Error('请先提交本地修改，再运行 npm run deploy。');
   // 取得当前完整提交号，上传和发布必须使用同一个版本。
-  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
   // 只接受完整十六进制 SHA，拒绝异常输出。
   if (!/^[a-f0-9]{40}$/.test(revision)) throw new Error('无法读取当前 Git 提交。');
   // 先把当前提交推送到服务器 main，推送成功后才申请发布。

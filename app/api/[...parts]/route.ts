@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { readFile, unlink } from 'node:fs/promises';
+import { unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
   AuthError,
   currentUser,
+  applyForTeacher,
   deliveryConfigured,
   unverifiedRegistration,
   handleAuth,
 } from '@/lib/auth';
-import { unseal } from '@/lib/crypto';
 // 初始化状态与配置权限由服务端检查，不能依赖页面是否显示按钮。
 import { installationRequired, installationToken, isSiteAdministrator } from '@/lib/installation';
 import { handleMailSettings } from '@/lib/mail-admin';
@@ -21,7 +21,6 @@ import { privacyInfo } from '@/lib/privacy';
 import {
   withOwner,
   dataDir,
-  listWorkspaces,
   getWorkspace,
   saveWorkspace,
   mutateWorkspace,
@@ -29,7 +28,12 @@ import {
   getChunks,
   deleteWorkspace,
   getProfile,
+  query,
   saveProfile,
+  teamWorkspaceScope,
+  canUseWorkspaceOwnerOperations,
+  linkUnassignedWorkspaces,
+  transaction,
 } from '@/lib/store';
 import {
   profileSchema,
@@ -40,25 +44,60 @@ import {
 import { analyze, answer } from '@/lib/ai';
 import { WebReadError } from '@/lib/web';
 import { importNotice } from '@/lib/import-notice';
-import { calendar, draftTasks, splitChunks, normalizeDate } from '@/lib/core';
+import { draftTasks, splitChunks } from '@/lib/core';
 import { newWorkspace } from '@/lib/workspace';
 import { reconcileFields } from '@/lib/reconcile';
 import type { Message } from '@/lib/types';
+import { listVerificationReports, saveVerificationReport, deleteV2Workspace } from '@/lib/v2-store';
+import { verifyNoticeSource } from '@/lib/veracity';
+import {
+  getMaterialsPayload,
+  markMaterialRemindersRead,
+  materialSummary,
+  readMaterialFile,
+  removeMaterialFile,
+  syncMaterials,
+  uploadMaterialFile,
+  MaterialUploadError,
+} from '@/lib/remind';
+import { handleP1Request, ownedWorkspaceDto, P1Error } from '@/lib/p1';
+import { handleCompetitionRequest } from '@/lib/competition';
+import { TeacherAuthError, teacherStatusFor } from '@/lib/teacher-auth';
+import { handleAdminApi } from '@/lib/admin-api';
+import { currentAdminSession } from '@/lib/admin-session';
+import { readJson, unexpectedApiError } from '@/lib/api-errors';
 
 // 接口依赖文件系统、数据库和系统解析工具，必须运行在 Node.js 环境。
 export const runtime = 'nodejs';
 // 业务响应随当前登录用户变化，禁止静态生成。
 export const dynamic = 'force-dynamic';
-// 待办修改只接收标题、日期、状态和确认标记，不能改变归属或任意字段。
-const taskSchema = z.object({
-  title: z.string().trim().min(1).max(600).optional(),
-  date: z.string().max(40).optional(),
-  status: z.enum(['todo', 'doing', 'done']).optional(),
-  confirmed: z.boolean().optional(),
-});
 // 统一生成不缓存的 JSON 响应，避免浏览器或代理复用其他会话的数据。
 const json = (body: unknown, status = 200) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+
+async function removeWorkspace(id: string, userId: string, storageOwner: string) {
+  return withOwner(storageOwner, async () => {
+    const workspace = await getWorkspace(id);
+    await deleteWorkspace(id, async () => {
+      const scope = await teamWorkspaceScope(id, userId);
+      const allowed = scope
+        ? Number(scope.active) === 1 && scope.role === 'leader'
+        : storageOwner === userId;
+      if (!allowed) throw new P1Error('事项不存在或已删除', 404);
+    });
+    const materialFiles = await deleteV2Workspace(id);
+    const files = [
+      ...materialFiles,
+      ...workspace.documents.flatMap(({ path }) => (path ? [path] : [])),
+    ];
+    await Promise.all(
+      files.map((name) =>
+        unlink(path.join(dataDir, 'uploads', path.basename(name))).catch(() => undefined),
+      ),
+    );
+    return json({ ok: true });
+  });
+}
 
 /**
  * 处理应用业务接口。先检查请求来源和会话，再在用户上下文内执行资料操作。
@@ -77,8 +116,19 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     if (method !== 'GET') {
       // 读取浏览器请求来源，和当前 Host 比较。
       const origin = request.headers.get('origin');
-      if (origin && new URL(origin).host !== request.headers.get('host'))
-        return json({ error: '请求来源不匹配' }, 403);
+      if (origin) {
+        try {
+          if (new URL(origin).host !== request.headers.get('host'))
+            return json({ error: '请求来源不匹配' }, 403);
+        } catch {
+          return json({ error: '请求来源不匹配' }, 403);
+        }
+      }
+    }
+    // 注册或登录前也能了解数据处理方式；该接口不提供任何用户资料或配置秘密。
+    if (resource === 'privacy' && parts.length === 1) {
+      if (method !== 'GET') return json({ error: '请求方法不支持' }, 405);
+      return json(privacyInfo(await savedModel()));
     }
     // 注册或登录前也能了解数据处理方式；该接口不提供任何用户资料或配置秘密。
     if (resource === 'privacy' && parts.length === 1) {
@@ -94,14 +144,23 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       if (setupRequired) await installationToken();
       return json({
         auth: !user,
-        user: user ? { ...user, isAdmin: await isSiteAdministrator(user.id) } : null,
+        adminAuthenticated: Boolean(await currentAdminSession(request, user)),
+        user: user
+          ? {
+              ...user,
+              isAdmin: await isSiteAdministrator(user.id),
+              ...(await teacherStatusFor(user.id)),
+            }
+          : null,
         setupRequired,
         delivery: await deliveryConfigured(),
         unverifiedRegistration: unverifiedRegistration(),
       });
     }
+    if (resource === 'admin') return await handleAdminApi(request, parts);
     // 注册、登录和找回交给账号模块，业务资料接口仍需单独验证登录。
-    if (resource === 'auth' && method === 'POST') return await handleAuth(request, id);
+    if (resource === 'auth' && parts.length === 2 && method === 'POST')
+      return await handleAuth(request, id);
     // 配置接口自行校验当前账号的部署管理员权限，并只返回脱敏结果。
     if (resource === 'settings' && id === 'mail' && !action)
       return await handleMailSettings(request);
@@ -111,8 +170,29 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     const user = await currentUser(request);
     // 未登录时立即停止，不进入任何事项、文件或个人资料查询。
     if (!user) throw new AuthError();
+    if (resource === 'teacher' && id === 'apply' && parts.length === 2 && method === 'POST')
+      return json(await applyForTeacher(request, user.id));
     // 后续事项、文件、索引和问答均在该用户范围内读取。
     const execute = async () => {
+      const competitionResponse = await handleCompetitionRequest(request, parts, user.id);
+      if (competitionResponse) return competitionResponse;
+      const p1Response = await handleP1Request(request, parts, user.id);
+      if (p1Response) return p1Response;
+      const assertOwnerAccess = async () => {
+        const scope = await teamWorkspaceScope(id, user.id);
+        if (!canUseWorkspaceOwnerOperations(scope, user.id))
+          throw new P1Error('事项不存在或已删除', 404);
+      };
+      if (resource === 'workspaces' && id) {
+        await linkUnassignedWorkspaces(user.id);
+        if (!action && method === 'DELETE') {
+          const scope = await teamWorkspaceScope(id, user.id);
+          if (scope && (Number(scope.active) !== 1 || scope.role !== 'leader'))
+            throw new P1Error('事项不存在或已删除', 404);
+          return await removeWorkspace(id, user.id, scope ? String(scope.owner_id) : user.id);
+        }
+        await assertOwnerAccess();
+      }
       // 个人资料接口没有可由前端指定的用户 ID，固定操作当前账号。
       if (resource === 'profile' && !id) {
         // 当前用户没有资料时返回全空结构，不回退到其他账号。
@@ -120,35 +200,126 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
         if (method === 'PUT')
           return json(
             await saveProfile({
-              ...profileSchema.parse(await request.json()),
+              ...profileSchema.parse(await readJson(request)),
               updatedAt: new Date().toISOString(),
             }),
           );
       }
       // 没有事项 ID 的集合接口只列出或创建当前用户的事项。
       if (resource === 'workspaces' && !id) {
-        // 列表查询已经由用户上下文限制归属。
-        if (method === 'GET') return json(await listWorkspaces());
         if (method === 'POST') {
           // 创建接口只接收事项名称，资料必须通过上传入口写入。
           const body = z
-            .object({ title: z.string().trim().min(1).max(120).optional() })
+            .object({
+              title: z.string().trim().min(1).max(120).optional(),
+              teamId: z.string().uuid().optional(),
+            })
             .strict()
-            .parse(await request.json());
+            .parse(await readJson(request));
           // 创建全空事项，只使用用户提交名称或默认名称。
           const workspace = newWorkspace(body.title || '新的校园事项');
-          // 数据库写入时绑定当前账号归属。
-          await saveWorkspace(workspace);
-          // 初始文档为空，建立空索引结构，不添加示例资料。
-          await insertChunks(workspace.id, workspace.documents.flatMap(splitChunks));
+          await transaction(async () => {
+            if (body.teamId) {
+              const lock = process.env.DATABASE_URL ? ' FOR UPDATE' : '';
+              const [team] = await query(
+                "SELECT t.id FROM teams t INNER JOIN team_members m ON m.team_id=t.id WHERE t.id=? AND m.user_id=? AND m.role='leader' AND t.dissolved_at IS NULL" +
+                  lock,
+                [body.teamId, user.id],
+              );
+              if (!team) throw new P1Error('队伍不存在或无权访问', 404);
+            }
+            await saveWorkspace(workspace, body.teamId);
+            await insertChunks(workspace.id, workspace.documents.flatMap(splitChunks));
+          });
           // 创建成功返回新事项和 201 状态。
-          return json(workspace, 201);
+          return json(await ownedWorkspaceDto(workspace, user.id), 201);
         }
       }
       // 拒绝未定义资源路径，避免误进入事项分支。
       if (resource !== 'workspaces' || !id) return json({ error: '接口不存在' }, 404);
       // 任何事项操作开始前，先验证该事项属于当前用户。
       const workspace = await getWorkspace(id);
+      const workspaceJson = async (updated: typeof workspace) =>
+        json(await ownedWorkspaceDto(updated, user.id));
+      if (action === 'verification' && !itemId) {
+        if (method === 'GET') {
+          const reports = await listVerificationReports(id);
+          const latest = new Map(reports.map((report) => [report.documentId, report]));
+          return json({ reports: [...latest.values()] });
+        }
+        if (method === 'POST') {
+          const { documentId } = z
+            .object({ documentId: z.string().trim().min(1).max(128) })
+            .strict()
+            .parse(await readJson(request));
+          const report = await verifyNoticeSource(workspace, documentId);
+          await saveVerificationReport(id, report);
+          return json({ report }, 201);
+        }
+      }
+      if (action === 'materials' && itemId && parts[4] === 'files' && parts[5]) {
+        const fileId = parts[5];
+        if (method === 'GET') {
+          const { file, bytes } = await readMaterialFile(id, itemId, fileId);
+          return new Response(new Uint8Array(bytes), {
+            headers: {
+              'Content-Type': file.mime,
+              'Cache-Control': 'private, no-store',
+              'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+              'X-Content-Type-Options': 'nosniff',
+            },
+          });
+        }
+        if (method === 'DELETE') {
+          const item = await removeMaterialFile(id, itemId, fileId);
+          const materials = await syncMaterials(workspace);
+          return json({
+            ok: true,
+            item: (await getMaterialsPayload(workspace)).items.find(
+              (entry) => entry.id === item.id,
+            ),
+            summary: materialSummary(id, materials).summary,
+          });
+        }
+      }
+      if (
+        action === 'materials' &&
+        itemId &&
+        parts.length === 5 &&
+        parts[4] === 'files' &&
+        method === 'POST'
+      ) {
+        if (+request.headers.get('content-length')! > 22 * 1024 * 1024)
+          return json({ error: '文件超过 20 MB，请压缩后重试' }, 413);
+        const form = await request.formData();
+        const item = await uploadMaterialFile(workspace, itemId, form);
+        const result = await getMaterialsPayload(workspace);
+        return json(
+          {
+            file: result.items.find((entry) => entry.id === item.id)?.files.at(-1),
+            item: result.items.find((entry) => entry.id === item.id),
+            summary: result.summary,
+          },
+          201,
+        );
+      }
+      if (
+        action === 'materials' &&
+        itemId &&
+        parts[4] === 'reminders' &&
+        parts[5] === 'read' &&
+        method === 'POST'
+      ) {
+        z.object({})
+          .strict()
+          .parse(await readJson(request));
+        const item = await markMaterialRemindersRead(id, itemId);
+        const result = await getMaterialsPayload(workspace);
+        return json({
+          item: result.items.find((entry) => entry.id === item.id),
+          summary: result.summary,
+        });
+      }
       // 资格核对仅使用当前事项通知和当前账号个人条件。
       if (action === 'eligibility') {
         // 未填写资料保持为空，缺失条件不能按默认符合处理。
@@ -164,11 +335,12 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
         if (method === 'POST') {
           z.object({})
             .strict()
-            .parse(await request.json());
+            .parse(await readJson(request));
           // 在数据库锁外执行耗时核对，保存时再验证输入指纹。
           const result = await checkEligibility(workspace, profile);
-          return json(
+          return workspaceJson(
             await mutateWorkspace(id, async (current) => {
+              await assertOwnerAccess();
               if (
                 result.fingerprint !==
                 eligibilityFingerprint(current, (await getProfile()) || emptyProfile())
@@ -181,23 +353,6 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
           );
         }
       }
-      // 无附加操作的读取请求返回已经通过归属校验的事项。
-      if (!action && method === 'GET') return json(workspace);
-      // 删除范围只包含当前事项及其关联资料。
-      if (!action && method === 'DELETE') {
-        // 先在事务中删除数据库事项与索引，成功后再清理原文件。
-        await deleteWorkspace(id);
-        // 数据库删除成功后再清理当前事项的原文件，避免事务失败却先删掉文件。
-        await Promise.all(
-          workspace.documents
-            .filter((doc) => doc.path)
-            .map((doc) =>
-              unlink(path.join(dataDir, 'uploads', path.basename(doc.path))).catch(() => undefined),
-            ),
-        );
-        // 操作完成后只返回成功标记。
-        return json({ ok: true });
-      }
       // 文件、粘贴正文和网页链接共用通知导入入口。
       if (action === 'documents' && method === 'POST') {
         // 先检查请求总体积，为二十兆文件预留表单开销。
@@ -205,86 +360,66 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
           return json({ error: '文件超过 20 MB，请压缩后重试' }, 413);
         // 解析多部分表单，后续根据用户提供的来源选择导入方式。
         const form = await request.formData();
-        return json(await importNotice(workspace, form));
-      }
-      // 原文件读取必须位于已经校验归属的事项内。
-      if (action === 'files' && method === 'GET') {
-        // 文件 ID 只能从当前事项实际文档中查找。
-        const doc = workspace.documents.find((document) => document.id === itemId);
-        // 不属于当前事项的文件不尝试读取磁盘。
-        if (!doc) return json({ error: '文件不存在' }, 404);
-        // 没有原文件的旧资料直接按页返回已保存正文。
-        if (!doc.path)
-          return new Response(doc.pages.join('\n\n—— 下一页 ——\n\n'), {
-            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-          });
-        // 文件路径只取数据库已保存文件名，读出密文后验证并解密。
-        const bytes = unseal(
-          await readFile(path.join(dataDir, 'uploads', path.basename(doc.path)), 'utf8'),
-        );
-        // 返回原始格式字节，并使用私有且禁止缓存的响应头。
-        return new Response(new Uint8Array(bytes), {
-          headers: {
-            'Content-Type': doc.mime,
-            'Cache-Control': 'private, no-store',
-            'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(doc.name)}`,
-          },
-        });
+        const imported = await importNotice(workspace, form, false, assertOwnerAccess);
+        await syncMaterials(imported);
+        return workspaceJson(imported);
       }
       // 重新整理只针对当前事项已有文档，不接收任意新文件路径。
       if (action === 'reanalyze' && itemId && method === 'POST') {
         z.object({})
           .strict()
-          .parse(await request.json());
+          .parse(await readJson(request));
         // 从当前授权事项找到需要重试的原文快照。
         const document = workspace.documents.find((doc) => doc.id === itemId);
         // 无此文档时停止，不尝试跨事项查找。
         if (!document) throw new Error('通知不存在');
         // 整理要求并生成检索片段，外部服务异常时保留基础提取和警告。
         const analysis = await analyze(document);
-        return json(
-          await mutateWorkspace(id, async (current) => {
-            // 只取这份通知旧字段，其他文档要求保持原样。
-            const previous = current.fields.filter((field) => field.source.documentId === itemId);
-            // 重试不能覆盖用户确认的字段，也不能重置已编辑的待办与完成状态。
-            const replacement = reconcileFields(previous, analysis.fields);
-            current.fields = [
-              ...current.fields.filter((field) => field.source.documentId !== itemId),
-              ...replacement,
-            ];
-            // 保存此次实际处理方式，不伪装服务成功。
-            current.extractionMode = analysis.mode;
-            // 只更新本次通知状态，再汇总所有文档，不能清掉其他通知仍存在的警告。
-            const updatedDocument = current.documents.find((doc) => doc.id === itemId);
-            if (updatedDocument) updatedDocument.analysisWarning = analysis.warning;
-            current.analysisWarning =
-              current.documents
-                .map((doc) => doc.analysisWarning)
-                .filter(Boolean)
-                .join('') || undefined;
-            // 问答和重新整理的索引都固定取当前用户当前事项。
-            const chunks = await getChunks(id);
-            // 只替换当前文档索引，保留同事项其他通知的片段。
-            await insertChunks(id, [
-              ...chunks.filter((chunk) => chunk.documentId !== itemId),
-              ...analysis.chunks,
-            ]);
-          }),
-        );
+        const updated = await mutateWorkspace(id, async (current) => {
+          await assertOwnerAccess();
+          // 只取这份通知旧字段，其他文档要求保持原样。
+          const previous = current.fields.filter((field) => field.source.documentId === itemId);
+          // 重试不能覆盖用户确认的字段，也不能重置已编辑的待办与完成状态。
+          const replacement = reconcileFields(previous, analysis.fields);
+          current.fields = [
+            ...current.fields.filter((field) => field.source.documentId !== itemId),
+            ...replacement,
+          ];
+          // 保存此次实际处理方式，不伪装服务成功。
+          current.extractionMode = analysis.mode;
+          // 只更新本次通知状态，再汇总所有文档，不能清掉其他通知仍存在的警告。
+          const updatedDocument = current.documents.find((doc) => doc.id === itemId);
+          if (updatedDocument) updatedDocument.analysisWarning = analysis.warning;
+          current.analysisWarning =
+            current.documents
+              .map((doc) => doc.analysisWarning)
+              .filter(Boolean)
+              .join('') || undefined;
+          // 问答和重新整理的索引都固定取当前用户当前事项。
+          const chunks = await getChunks(id);
+          // 只替换当前文档索引，保留同事项其他通知的片段。
+          await insertChunks(id, [
+            ...chunks.filter((chunk) => chunk.documentId !== itemId),
+            ...analysis.chunks,
+          ]);
+        });
+        await syncMaterials(updated);
+        return workspaceJson(updated);
       }
       // 问答只使用当前事项资料，不能由问题指定其他账号数据。
       if (action === 'ask' && method === 'POST') {
         // 问题去除首尾空白，并限制为二至一千五百个字符。
         const { question } = z
           .object({ question: z.string().trim().min(2).max(1500) })
-          .parse(await request.json());
+          .parse(await readJson(request));
         // 问答和重新整理的索引都固定取当前用户当前事项。
         const chunks = await getChunks(id);
         // 未填写资料保持为空，缺失条件不能按默认符合处理。
         const profile = (await getProfile()) || emptyProfile();
         // 只有完成结构和来源校验的结果才进入历史保存函数。
-        const save = (result: Omit<Message, 'id' | 'role'>) =>
-          mutateWorkspace(id, (current) => {
+        const save = async (result: Omit<Message, 'id' | 'role'>) => {
+          const updated = await mutateWorkspace(id, async (current) => {
+            await assertOwnerAccess();
             // 问题和完整回答一起写入当前事项历史。
             current.messages.push(
               { id: randomUUID(), role: 'user', text: question },
@@ -293,13 +428,17 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
             // 每个事项最多保留最近六十条消息，控制正文大小。
             current.messages = current.messages.slice(-60);
           });
+          return ownedWorkspaceDto(updated, user.id);
+        };
         // 流式请求逐步发送进度和正文，最终才保存完整回答。
         if (new URL(request.url).searchParams.get('stream') === '1') {
           // 取消生成会中断上游请求；只有引用校验通过的完整回答才写入数据库。
           // 为本次回答建立独立取消信号。
           const abort = new AbortController();
           // 浏览器断开连接时同步取消上游生成请求。
-          request.signal.addEventListener('abort', () => abort.abort(), { once: true });
+          request.signal.addEventListener('abort', () => abort.abort(), {
+            once: true,
+          });
           // 流式事件统一编码为 UTF-8，支持中文。
           const encoder = new TextEncoder();
           // 记录流是否已关闭，避免取消与结束同时重复关闭。
@@ -379,9 +518,10 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       if (action === 'adopt-plan' && method === 'POST') {
         // 客户端只提交消息 ID，不能上传任意任务；采用前重新检查要求是否已更新。
         // 页面只提交已保存回答 ID，不允许上传自造草稿任务。
-        const { messageId } = z.object({ messageId: z.uuid() }).parse(await request.json());
-        return json(
-          await mutateWorkspace(id, (current) => {
+        const { messageId } = z.object({ messageId: z.uuid() }).parse(await readJson(request));
+        return workspaceJson(
+          await mutateWorkspace(id, async (current) => {
+            await assertOwnerAccess();
             // 只查当前事项的助手回答，不能采用其他事项内容。
             const message = current.messages.find(
               (item) => item.id === messageId && item.role === 'assistant',
@@ -411,106 +551,29 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
           }),
         );
       }
-      // 直接生成清单仍使用当前要求，并跳过已经生成的字段。
-      if (action === 'tasks' && method === 'POST')
-        return json(
-          await mutateWorkspace(id, (current) => {
-            // 追加未生成过的建议，原有任务状态保持原样。
-            current.tasks.push(...draftTasks(current.fields, current.tasks));
-          }),
-        );
-      // 单个待办更新只允许 taskSchema 声明的字段。
-      if (action === 'tasks' && itemId && method === 'PATCH') {
-        // 校验更新数据，不允许写入任意业务结构。
-        const patch = taskSchema.parse(await request.json());
-        return json(
-          await mutateWorkspace(id, (current) => {
-            // 任务必须存在于当前已授权事项中。
-            const task = current.tasks.find((item) => item.id === itemId);
-            // 任务已删除或不属于此事项时停止。
-            if (!task) throw new Error('任务不存在');
-            // 先构造修改预览，合法性检查通过才更改保存对象。
-            const preview = { ...task, ...patch };
-            // 复用日历日期校验，拒绝无法导出的错误日期。
-            if (preview.date) calendar([{ ...preview, confirmed: true }], current.title);
-            // 检查通过后才把允许字段应用到任务。
-            Object.assign(task, patch);
-          }),
-        );
-      }
-      // 批量确认由用户明确操作触发，只影响当前事项已有任务。
-      if (action === 'confirm-tasks' && method === 'POST')
-        return json(
-          await mutateWorkspace(id, (current) => {
-            current.tasks.forEach((task) => {
-              // 标记用户已经核对该任务，之后可进入日历导出。
-              task.confirmed = true;
-            });
-          }),
-        );
-      // 要求修订只修改正文值和确认状态，原文来源保留。
-      if (action === 'fields' && itemId && method === 'PATCH') {
-        const patch = z
-          .object({ value: z.string().trim().min(1).max(600), confirmed: z.boolean() })
-          .parse(await request.json());
-        return json(
-          await mutateWorkspace(id, (current) => {
-            // 字段必须位于当前事项中，不跨账号或事项查找。
-            const field = current.fields.find((item) => item.id === itemId);
-            // 字段已失效或不存在时拒绝修改。
-            if (!field) throw new Error('字段不存在');
-            // 应用经过校验的修订内容和用户确认标记。
-            Object.assign(field, patch);
-            // 时间字段重新按修订正文标准化，不保留已经不匹配的旧日期。
-            if (field.type === 'date') field.date = normalizeDate(patch.value);
-          }),
-        );
-      }
-      // 日历只从当前用户当前事项的任务生成。
-      if (action === 'calendar' && method === 'GET') {
-        // 读取用户选择导出的任务 ID，未选择时包含当前事项全部任务。
-        const selected = new URL(request.url).searchParams.getAll('task');
-        // 筛选只发生在当前事项任务集合内。
-        const tasks = workspace.tasks.filter(
-          (task) => selected.length === 0 || selected.includes(task.id),
-        );
-        // 至少有一项已确认且有日期的任务才能下载日历。
-        if (!tasks.some((task) => task.confirmed && task.date))
-          throw new Error('请先确认至少一个带日期的任务');
-        // 生成标准 ICS 并以附件返回，不把未确认任务写入日历。
-        return new Response(calendar(tasks, workspace.title), {
-          headers: {
-            'Content-Type': 'text/calendar; charset=utf-8',
-            'Content-Disposition': 'attachment; filename="zhiqi-calendar.ics"',
-            'Cache-Control': 'no-store',
-          },
-        });
-      }
       // 未命中的资源或操作明确返回 404。
       return json({ error: '接口不存在' }, 404);
     };
     // 同一请求同时固定账号归属与模型配置，二者都不能使用全局可变状态。
     return await withModel(await savedModel(), () => withOwner(user.id, execute));
   } catch (error) {
+    if (error instanceof MaterialUploadError) return json({ error: error.message }, error.status);
+    if (error instanceof P1Error) return json({ error: error.message }, error.status);
     // 只返回固定的配置验证提示，不暴露 Key、地址鉴权串或厂商响应正文。
     if (error instanceof ModelConfigurationError) return json({ error: error.message }, 502);
     // 网络故障保留固定代号，客户端可尝试公开网页的浏览器备用读取，不把参数或鉴权错误当作故障重试。
-    if (error instanceof WebReadError) return json({ error: error.message, code: error.code }, 503);
+    if (error instanceof WebReadError)
+      return json(
+        { error: error.message, code: error.code },
+        error.code === 'BOXUEGU_LOGIN_REQUIRED' ? 422 : 503,
+      );
     // 账号模块的业务错误保留其明确状态码。
-    if (error instanceof AuthError) return json({ error: error.message }, error.status);
+    if (error instanceof AuthError || error instanceof TeacherAuthError)
+      return json({ error: error.message }, error.status);
     // 字段校验失败只提示输入格式，不泄露内部校验对象。
     if (error instanceof z.ZodError)
       return json({ error: '输入格式有误，请检查内容长度和必填项' }, 400);
-    // 未知抛出值也转换成统一可展示提示。
-    const message = error instanceof Error ? error.message : '操作失败，请重试';
-    // 非中文内部异常不直接公开给页面。
-    if (!/[\u4e00-\u9fff]/.test(message)) {
-      // 日志只记录错误类别，不打印密码、原文或连接信息。
-      console.error('API failure', error instanceof Error ? error.name : 'Unknown');
-      return json({ error: '服务暂时不可用，请稍后重试' }, 503);
-    }
-    // 明确中文业务错误按不存在或参数错误返回。
-    return json({ error: message }, message.includes('不存在') ? 404 : 400);
+    return unexpectedApiError(request, error);
   }
 }
 

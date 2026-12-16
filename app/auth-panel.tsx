@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   PASSWORD_MIN_LENGTH,
   PASSWORD_MAX_LENGTH,
@@ -15,206 +16,261 @@ import {
   Eye,
   EyeOff,
   FileText,
+  GraduationCap,
   KeyRound,
   LoaderCircle,
   ShieldCheck,
+  UserRound,
 } from 'lucide-react';
+import type { ExtendedStatus } from './v2-types';
 
 // 四种账号操作共用表单，mode 决定字段、标题和提交接口。
 type Mode = 'login' | 'register' | 'reset-password' | 'recover-username';
+type Identity = 'student' | 'teacher';
+
 type Props = {
   delivery: { email: boolean };
   allowUnverified: boolean;
   onAuthenticated: () => Promise<void>;
-};
-// 标题与操作模式一一对应，切换时不单独维护第二份状态。
-const titles: Record<Mode, string> = {
-  login: '登录知期',
-  register: '注册账号',
-  'reset-password': '重置密码',
-  'recover-username': '找回用户名',
+  initialIdentity?: Identity;
 };
 
 // 账号请求统一发送 JSON，Cookie 由浏览器按同源规则携带。
 async function auth(action: string, body: unknown) {
-  // 操作名只来自表单固定模式，不使用用户输入拼接接口。
   const response = await fetch(`/api/auth/${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  // 读取服务器明确返回的结果或错误提示。
-  const result = await response.json();
-  // 非成功响应交给表单错误区展示，不继续进入工作台。
-  if (!response.ok) throw new Error(result.error || '操作失败，请稍后重试');
-  // 只把成功结果交给当前操作分支。
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(result.error || `操作失败，请稍后重试（HTTP ${response.status}）`);
   return result;
 }
 
 /**
- * 复用登录、注册和邮箱找回表单。验证码渠道由服务器状态决定，界面不保存验证码或登录凭据。
+ * 复用登录、注册和邮箱找回表单；支持学生/教师身份切换。
+ * 教师注册必须使用学校邮箱接收 6 位验证码，不做本地演示码兜底，所有域名与服务校验均以后端为准。
  */
-export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }: Props) {
-  // 首次进入显示登录，不自动注册或创建默认账号。
+export default function AuthPanel({
+  delivery,
+  allowUnverified,
+  onAuthenticated,
+  initialIdentity = 'student',
+}: Props) {
+  const [identity, setIdentity] = useState<Identity>(initialIdentity);
   const [mode, setMode] = useState<Mode>('login');
-  // 登录标识可填写用户名或邮箱。
+
+  // 登录标识：学生可用用户名/邮箱，教师主输入学校邮箱（后端兼容用户名）。
   const [identifier, setIdentifier] = useState('');
-  // 注册用户名和登录标识分开保存。
   const [username, setUsername] = useState('');
-  // 邮箱用于注册验证、重置密码和找回用户名。
   const [contact, setContact] = useState('');
+
+  // 教师注册必填信息
+  const [realName, setRealName] = useState('');
+  const [department, setDepartment] = useState('');
+  const [employeeNo, setEmployeeNo] = useState('');
+
   // 密码仅保存在当前组件内存，不写入浏览器存储。
   const [password, setPassword] = useState('');
-  // 确认密码用于提交前检查两次输入一致。
   const [confirm, setConfirm] = useState('');
-  // 默认隐藏密码，用户可主动切换可见状态。
   const [visible, setVisible] = useState(false);
-  // 保存用户从邮箱收到并填写的验证码。
+
+  // 验证码与挑战 ID
   const [code, setCode] = useState('');
-  // 保存服务器签发的验证请求 ID，必须与邮箱和验证码一起提交。
   const [challengeId, setChallengeId] = useState('');
-  // 非空时显示操作进度并禁用重复提交。
   const [busy, setBusy] = useState('');
-  // 只显示当前操作错误，切换模式或重试前清除。
   const [error, setError] = useState('');
-  // 保存验证码已发送、密码已重置等成功提示。
+  const [adminRedirectHint, setAdminRedirectHint] = useState(false);
   const [message, setMessage] = useState('');
-  // 只有邮箱证明通过后才显示找回的用户名。
   const [found, setFound] = useState('');
-  // 控制验证码按钮六十秒倒计时，实际频率仍由服务器限制。
   const [countdown, setCountdown] = useState(0);
-  // 邮箱渠道是否可用只依据服务器状态。
-  const ready = delivery.email;
-  // 找回用户名和重置密码共用邮箱验证流程。
-  const recovery = mode === 'reset-password' || mode === 'recover-username';
-  // 找回始终要求验证码，注册只在明确允许的开发模式下可跳过。
-  const needsCode = recovery || (mode === 'register' && (ready || !allowUnverified));
+
+  // 支持从 /teacher 或 /admin/teachers 跳转 /?role=teacher 时自动选中教师身份。
   useEffect(() => {
-    // 倒计时结束后不再创建定时器。
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('role') === 'teacher') {
+      setIdentity('teacher');
+    }
+    if (params.get('mode') === 'register') {
+      setMode('register');
+    }
+  }, []);
+
+  const ready = delivery.email;
+  const recovery = mode === 'reset-password' || mode === 'recover-username';
+  const isTeacher = identity === 'teacher' && !recovery;
+  // 教师注册强制走学校邮箱验证码，不允许未验证跳过。
+  const needsCode = recovery || (mode === 'register' && (isTeacher || ready || !allowUnverified));
+
+  useEffect(() => {
     if (countdown <= 0) return;
-    // 每秒减少一次剩余等待时间。
     const timer = setTimeout(() => setCountdown((value) => value - 1), 1000);
-    // 倒计时变化或组件卸载时移除旧定时器。
     return () => clearTimeout(timer);
   }, [countdown]);
-  // 切换操作时清空密码和验证状态，防止不同用途混用。
-  function changeMode(next: Mode) {
-    // 更新当前表单模式。
-    setMode(next);
-    // 清除旧操作中输入的密码。
+
+  function resetSensitive() {
     setPassword('');
-    // 清除确认密码，避免与新模式的密码混淆。
     setConfirm('');
-    // 清除上一用途的验证码输入。
     setCode('');
-    // 旧挑战不能用于新操作，必须重新申请验证码。
     setChallengeId('');
-    // 开始新操作前清除旧错误。
     setError('');
-    // 清除之前操作的成功提示。
+    setAdminRedirectHint(false);
     setMessage('');
-    // 切换后不继续展示上次找回的用户名。
     setFound('');
-    // 新模式重新隐藏密码。
     setVisible(false);
   }
-  // 按当前邮箱和用途申请验证码，前端不会生成验证码。
+
+  function changeMode(next: Mode) {
+    setMode(next);
+    resetSensitive();
+  }
+
+  function changeIdentity(next: Identity) {
+    if (next === identity) return;
+    setIdentity(next);
+    resetSensitive();
+  }
+
   async function sendCode() {
-    // 发送期间禁用按钮，避免连续点击。
+    const email = contact.trim();
+    if (!email) {
+      setError(isTeacher ? '请先输入学校邮箱地址' : '请先输入邮箱地址');
+      return;
+    }
     setBusy('正在发送验证码');
-    // 开始新操作前清除旧错误。
     setError('');
-    // 清除之前操作的成功提示。
     setMessage('');
     try {
-      // 只提交邮箱及用途，验证码内容由服务器生成并发送。
-      const result = await auth('code', {
-        contact,
-        purpose: mode === 'register' ? 'register' : 'recover',
-      });
-      // 保存本次挑战 ID，后续提交必须携带它。
-      setChallengeId(result.challengeId);
-      // 发送成功后开始本地重发倒计时。
+      const purpose =
+        mode === 'register' ? (isTeacher ? 'teacher-register' : 'register') : 'recover';
+      const result = await auth('code', { contact: email, purpose });
+      setChallengeId(String(result.challengeId || ''));
       setCountdown(60);
-      // 使用服务器统一提示，不根据前端猜测邮箱是否注册。
-      setMessage(result.message);
+      setMessage(result.message || '6 位验证码已发送，10 分钟内有效。');
     } catch (reason) {
-      // 发信失败保留当前输入并显示可重试提示。
       setError(reason instanceof Error ? reason.message : '发送失败，请重试');
     } finally {
-      // 无论成功失败都结束等待，恢复表单可操作状态。
       setBusy('');
     }
   }
-  // 处理登录、注册和找回提交，接口权限校验仍由服务器完成。
+
+  async function routeAfterLogin() {
+    try {
+      const statusRes = await fetch('/api/status');
+      const statusData = (await statusRes.json().catch(() => ({}))) as ExtendedStatus;
+      const user = statusData?.user;
+      if (!user) {
+        await onAuthenticated();
+        return;
+      }
+      // 站点管理员不使用学生/教师共用登录页：立即撤销会话并提示前往独立 /admin/login。
+      if (user.isAdmin) {
+        await fetch('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
+        setPassword('');
+        setAdminRedirectHint(true);
+        setError('站点管理员请使用独立的管理员登录入口。');
+        return;
+      }
+      if (isTeacher) {
+        const ts = user.teacherStatus;
+        if (ts === 'verified' || ts === 'pending' || ts === 'rejected' || ts === 'expired') {
+          window.location.href = '/teacher';
+          return;
+        }
+      }
+      // 普通学生账号（或以教师入口登录的普通学生）进入学生工作台。
+      await onAuthenticated();
+    } catch {
+      await onAuthenticated();
+    }
+  }
+
   async function submit(event: React.FormEvent) {
-    // 阻止浏览器整页提交，保持当前表单和错误状态。
     event.preventDefault();
-    // 开始新操作前清除旧错误。
     setError('');
-    // 清除之前操作的成功提示。
+    setAdminRedirectHint(false);
     setMessage('');
-    // 设置新密码时两次输入必须完全一致，不能自动裁剪。
     if ((mode === 'register' || mode === 'reset-password') && password !== confirm) {
-      // 输入不一致时直接提示，不发起请求。
       setError('两次输入的密码不一致');
       return;
     }
-    // 需要邮箱验证时必须先取得服务器挑战记录。
     if (needsCode && !challengeId) {
-      // 缺少挑战 ID 时引导先发送验证码。
-      setError('请先获取验证码');
+      setError(isTeacher ? '请先向学校邮箱获取 6 位验证码' : '请先获取验证码');
       return;
     }
-    // 根据当前操作显示进度并阻止重复提交。
     setBusy(mode === 'login' ? '正在登录' : '正在提交');
     try {
-      // 登录只发送标识和密码，其他操作按需带邮箱和验证码。
+      if (mode === 'register' && isTeacher) {
+        await auth('register-teacher', {
+          challengeId,
+          code: code.trim(),
+          contact: contact.trim(),
+          username: username.trim(),
+          password,
+          realName: realName.trim(),
+          department: department.trim(),
+          employeeNo: employeeNo.trim(),
+        });
+        window.location.href = '/teacher';
+        return;
+      }
+
       const result = await auth(
         mode,
         mode === 'login'
-          ? { identifier, password }
+          ? { identifier: identifier.trim(), password }
           : {
-              username,
-              contact,
+              username: username.trim(),
+              contact: contact.trim(),
               password: mode === 'recover-username' ? undefined : password,
-              ...(needsCode ? { challengeId, code } : {}),
+              ...(needsCode ? { challengeId, code: code.trim() } : {}),
             },
       );
-      // 登录或注册成功后由父组件重新读取真实会话。
-      if (mode === 'login' || mode === 'register') await onAuthenticated();
-      else if (mode === 'recover-username') {
-        // 找回用户名成功才显示服务器验证后的账号名。
+
+      if (mode === 'login') {
+        await routeAfterLogin();
+      } else if (mode === 'register') {
+        await onAuthenticated();
+      } else if (mode === 'recover-username') {
         setFound(result.username);
-        // 使用服务器统一提示，不根据前端猜测邮箱是否注册。
         setMessage(result.message);
       } else {
-        // 密码重置完成后回到登录，不自动沿用旧会话。
         changeMode('login');
-        // 提示用户使用新密码完成登录。
         setMessage('密码已重置，请使用新密码登录。');
-        // 预填刚验证的邮箱，减少重新输入。
         setIdentifier(contact);
       }
     } catch (reason) {
-      // 请求失败保留输入，让用户按提示修正或重试。
       setError(reason instanceof Error ? reason.message : '操作失败，请稍后重试');
     } finally {
-      // 无论成功失败都结束等待，恢复表单可操作状态。
       setBusy('');
     }
   }
+
+  const heading =
+    mode === 'login'
+      ? isTeacher
+        ? '教师登录'
+        : '登录知期'
+      : mode === 'register'
+        ? isTeacher
+          ? '教师认证注册'
+          : '注册学生账号'
+        : mode === 'reset-password'
+          ? '重置密码'
+          : '找回用户名';
+
   return (
     <main className="login-page">
       <div className="login-shell">
-        {/* 左侧只介绍产品用途，账号操作统一在右侧表单完成。 */}
         <section className="login-intro">
           <div className="brand">
             <span className="brand-icon">
               <BookOpen size={22} />
             </span>
             <span>
-              知期<small>ZHIQI</small>
+              知期<small>校园通知助手</small>
             </span>
           </div>
           <h2>
@@ -222,21 +278,25 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
             <br />
             一处整理。
           </h2>
-          <p>读通知，核对要求，安排待办。</p>
+          <p>
+            {isTeacher
+              ? '面向高校指导教师：发布赛事通知、追踪参赛队伍进度与材料包批注。'
+              : '读通知，核对要求，安排待办。'}
+          </p>
           <div className="login-feature">
             <FileText size={17} />
-            通知归档
+            {isTeacher ? '直传解析与赛事下发' : '通知归档'}
           </div>
           <div className="login-feature">
             <ShieldCheck size={17} />
-            资料加密保存
+            {isTeacher ? '学校邮箱认证与隐私边界' : '资料加密保存'}
           </div>
           <div className="login-feature">
             <CalendarDays size={17} />
-            日历导出
+            {isTeacher ? '参赛队伍进度看板' : '日历导出'}
           </div>
         </section>
-        {/* 浏览器先检查必填项和长度，服务器仍执行独立校验。 */}
+
         <form className="login-card auth-card" onSubmit={submit}>
           {recovery ? (
             <button
@@ -249,37 +309,69 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
               返回登录
             </button>
           ) : (
-            <div className="segmented auth-tabs">
-              <button
-                type="button"
-                aria-pressed={mode === 'login'}
-                className={mode === 'login' ? 'selected' : ''}
-                onClick={() => changeMode('login')}
-                disabled={!!busy}
-              >
-                登录
-              </button>
-              <button
-                type="button"
-                aria-pressed={mode === 'register'}
-                className={mode === 'register' ? 'selected' : ''}
-                onClick={() => changeMode('register')}
-                disabled={!!busy}
-              >
-                注册
-              </button>
-            </div>
+            <>
+              <div className="auth-identity-switch" role="tablist" aria-label="登录身份选择">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={identity === 'student'}
+                  className={identity === 'student' ? 'active' : ''}
+                  onClick={() => changeIdentity('student')}
+                  disabled={!!busy}
+                >
+                  <UserRound size={15} />
+                  学生
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={identity === 'teacher'}
+                  className={identity === 'teacher' ? 'active' : ''}
+                  onClick={() => changeIdentity('teacher')}
+                  disabled={!!busy}
+                >
+                  <GraduationCap size={15} />
+                  教师
+                </button>
+              </div>
+              <div className="segmented auth-tabs">
+                <button
+                  type="button"
+                  aria-pressed={mode === 'login'}
+                  className={mode === 'login' ? 'selected' : ''}
+                  onClick={() => changeMode('login')}
+                  disabled={!!busy}
+                >
+                  登录
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === 'register'}
+                  className={mode === 'register' ? 'selected' : ''}
+                  onClick={() => changeMode('register')}
+                  disabled={!!busy}
+                >
+                  注册
+                </button>
+              </div>
+            </>
           )}
+
           <span className="brand-icon">
-            <KeyRound size={23} />
+            {isTeacher ? <GraduationCap size={23} /> : <KeyRound size={23} />}
           </span>
-          <h1>{titles[mode]}</h1>
+          <h1>{heading}</h1>
+
           {mode === 'login' ? (
             <label>
-              用户名 / 邮箱
+              {isTeacher ? '学校邮箱' : '用户名 / 邮箱'}
               <input
                 autoComplete="username"
-                placeholder="输入用户名/邮箱"
+                placeholder={
+                  isTeacher
+                    ? '输入学校邮箱（如 name@university.edu，也可输入用户名）'
+                    : '输入用户名/邮箱'
+                }
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
                 required
@@ -303,41 +395,92 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
                     maxLength={40}
                     disabled={!!busy}
                   />
-                  <small>用户名不区分大小写，不可重复。</small>
+                  <small>用户名不区分大小写，全站唯一保留。</small>
                 </label>
               )}
+
+              {mode === 'register' && isTeacher && (
+                <>
+                  <div className="auth-two-col">
+                    <label>
+                      真实姓名
+                      <input
+                        placeholder="输入真实姓名"
+                        value={realName}
+                        onChange={(e) => setRealName(e.target.value)}
+                        required
+                        maxLength={60}
+                        disabled={!!busy}
+                      />
+                    </label>
+                    <label>
+                      工号
+                      <input
+                        placeholder="输入教师工号"
+                        value={employeeNo}
+                        onChange={(e) => setEmployeeNo(e.target.value)}
+                        required
+                        maxLength={60}
+                        disabled={!!busy}
+                      />
+                    </label>
+                  </div>
+                  <label>
+                    院 / 系
+                    <input
+                      placeholder="例如：计算机科学与技术学院"
+                      value={department}
+                      onChange={(e) => setDepartment(e.target.value)}
+                      required
+                      maxLength={100}
+                      disabled={!!busy}
+                    />
+                  </label>
+                </>
+              )}
+
               <label>
-                邮箱
+                {isTeacher ? '学校邮箱' : '邮箱'}
                 <input
                   type="email"
                   inputMode="email"
                   autoComplete="email"
-                  placeholder="输入邮箱地址"
+                  placeholder={
+                    isTeacher ? '输入学校邮箱（如 name@university.edu）' : '输入邮箱地址'
+                  }
                   value={contact}
                   onChange={(e) => {
                     setContact(e.target.value);
-                    // 旧挑战不能用于新操作，必须重新申请验证码。
                     setChallengeId('');
-                    // 清除上一用途的验证码输入。
                     setCode('');
                   }}
                   required
                   maxLength={254}
                   disabled={!!busy}
                 />
+                {isTeacher && (
+                  <small>
+                    请使用学校邮箱（支持常见教育域名，如 .edu / .edu.cn / .edu.hk / .ac.uk / .ac.jp
+                    等，具体以后端校验为准）。
+                  </small>
+                )}
               </label>
+
               {!ready && contact && (
                 <p className="auth-hint">
-                  {recovery
-                    ? '验证码服务暂未开通。'
-                    : allowUnverified
-                      ? '联系方式尚未验证。'
-                      : '该验证码服务暂未开通，请稍后注册。'}
+                  {isTeacher
+                    ? '当前站点邮箱发信服务可能未配置，点击获取验证码后将以服务端返回提示为准。'
+                    : recovery
+                      ? '验证码服务暂未开通。'
+                      : allowUnverified
+                        ? '联系方式尚未验证。'
+                        : '该验证码服务暂未开通，请稍后注册。'}
                 </p>
               )}
+
               {needsCode && (
                 <label>
-                  验证码
+                  {isTeacher ? '学校邮箱验证码' : '验证码'}
                   <div className="auth-code-row">
                     <input
                       inputMode="numeric"
@@ -346,14 +489,16 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
                       onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       required
                       pattern="[0-9]{6}"
-                      placeholder="6 位验证码"
+                      placeholder="6 位验证码（10 分钟有效）"
                       disabled={!!busy}
                     />
                     <button
                       type="button"
                       className="button secondary"
-                      onClick={sendCode}
-                      disabled={!!busy || !contact.trim() || !ready || countdown > 0}
+                      onClick={() => void sendCode()}
+                      disabled={
+                        !!busy || !contact.trim() || (!isTeacher && !ready) || countdown > 0
+                      }
                     >
                       {countdown ? `${countdown} 秒后重发` : '获取验证码'}
                     </button>
@@ -362,7 +507,7 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
               )}
             </>
           )}
-          {/* 找回用户名不需要密码，其他模式按当前操作显示密码字段。 */}
+
           {mode !== 'recover-username' && (
             <label>
               {mode === 'reset-password' ? '新密码' : '密码'}
@@ -388,7 +533,7 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
               </div>
             </label>
           )}
-          {/* 设置新密码时要求再次输入，两次内容逐字符一致才允许提交。 */}
+
           {(mode === 'register' || mode === 'reset-password') && (
             <label>
               确认密码
@@ -405,25 +550,38 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
               />
             </label>
           )}
-          {/* 错误信息只显示服务器允许公开的业务提示。 */}
-          {error && (
-            <p role="alert" className="error-text">
-              {error}
+
+          {mode === 'register' && isTeacher && (
+            <p className="auth-teacher-note">
+              注册提交后即可先进入教师工作台开展赛事与通知管理；管理员将在 7
+              个工作日内完成认证审核，到期未通过将自动取消教师权限。
             </p>
           )}
-          {/* 发送验证码和重置成功等消息单独展示，不代表已经登录。 */}
+
+          {error && (
+            <div role="alert" className="auth-error-block">
+              <p className="error-text">{error}</p>
+              {adminRedirectHint && (
+                <Link href="/admin/login" className="button secondary small auth-admin-jump-btn">
+                  <ShieldCheck size={13} />
+                  前往管理员登录
+                  <ArrowRight size={13} />
+                </Link>
+              )}
+            </div>
+          )}
           {message && (
             <p role="status" className="auth-message">
               {message}
             </p>
           )}
+
           {found ? (
             <button
               type="button"
               className="button primary"
               onClick={() => {
                 setIdentifier(found);
-                // 密码重置完成后回到登录，不自动沿用旧会话。
                 changeMode('login');
               }}
             >
@@ -431,29 +589,42 @@ export default function AuthPanel({ delivery, allowUnverified, onAuthenticated }
               <ArrowRight size={16} />
             </button>
           ) : (
-            <button className="button primary" disabled={!!busy || (needsCode && !ready)}>
+            <button
+              className="button primary"
+              disabled={!!busy || (!isTeacher && needsCode && !ready)}
+            >
               {busy ? <LoaderCircle size={15} className="spin" /> : null}
               {busy ||
                 (mode === 'login'
-                  ? '登录工作台'
+                  ? isTeacher
+                    ? '登录教师工作台'
+                    : '登录工作台'
                   : mode === 'register'
-                    ? '创建账号'
+                    ? isTeacher
+                      ? '提交教师认证并注册'
+                      : '创建账号'
                     : mode === 'reset-password'
                       ? '重置密码'
                       : '找回用户名')}
               <ArrowRight size={16} />
             </button>
           )}
+
           {mode === 'login' && (
-            <div className="auth-links">
-              <button type="button" onClick={() => changeMode('reset-password')}>
-                忘记密码
-              </button>
-              <span>·</span>
-              <button type="button" onClick={() => changeMode('recover-username')}>
-                忘记用户名
-              </button>
-            </div>
+            <>
+              <div className="auth-links">
+                <button type="button" onClick={() => changeMode('reset-password')}>
+                  忘记密码
+                </button>
+                <span>·</span>
+                <button type="button" onClick={() => changeMode('recover-username')}>
+                  忘记用户名
+                </button>
+              </div>
+              <div className="auth-admin-entry">
+                <Link href="/admin/login">管理员登录 →</Link>
+              </div>
+            </>
           )}
         </form>
       </div>

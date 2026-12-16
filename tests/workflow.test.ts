@@ -57,7 +57,13 @@ test('foreign document chunks never reach model requests or answer references', 
       'Foreign content must be filtered before model transmission',
     );
     return Response.json({
-      choices: [{ message: { content: '{"answer":"报名时间请核对原文[1]。","citations":[1]}' } }],
+      choices: [
+        {
+          message: {
+            content: '{"answer":"报名时间请核对原文[1]。","citations":[1]}',
+          },
+        },
+      ],
     });
   });
   const result = await answer('报名截止时间', [...chunks, foreign], documents);
@@ -79,7 +85,11 @@ test('model tool arguments cannot select another account or workspace', async (t
             tool_calls: [
               call(
                 'search_notices',
-                { query: '报名', workspaceId: 'foreign-workspace', ownerId: 'foreign-user' },
+                {
+                  query: '报名',
+                  workspaceId: 'foreign-workspace',
+                  ownerId: 'foreign-user',
+                },
                 'bad-scope',
               ),
             ],
@@ -187,11 +197,17 @@ test('sequential tool selection can complete date checks and task drafting in se
         call('compare_deadlines', {}, 'd'),
         call('draft_action_plan', {}, 'p'),
       ];
-      return Response.json({ choices: [{ message: { tool_calls: [choices[plans++]] } }] });
+      return Response.json({
+        choices: [{ message: { tool_calls: [choices[plans++]] } }],
+      });
     }
     return Response.json({
       choices: [
-        { message: { content: '{"answer":"请核对报名日期[1]，草稿待确认。","citations":[1]}' } },
+        {
+          message: {
+            content: '{"answer":"请核对报名日期[1]，草稿待确认。","citations":[1]}',
+          },
+        },
       ],
     });
   });
@@ -226,13 +242,17 @@ test('stream decoder preserves split UTF-8 and JSON escapes without exposing mod
     assert.equal(request.stream, true);
     const events = [
       'data: ' +
-        JSON.stringify({ choices: [{ delta: { reasoning_content: 'PRIVATE_REASONING' } }] }) +
+        JSON.stringify({
+          choices: [{ delta: { reasoning_content: 'PRIVATE_REASONING' } }],
+        }) +
         '\n\n',
     ];
     for (let offset = 0; offset < json.length; offset += 3)
       events.push(
         'data: ' +
-          JSON.stringify({ choices: [{ delta: { content: json.slice(offset, offset + 3) } }] }) +
+          JSON.stringify({
+            choices: [{ delta: { content: json.slice(offset, offset + 3) } }],
+          }) +
           '\n\n',
       );
     events.push(
@@ -277,7 +297,13 @@ test('unverifiable final citations are rejected rather than stored as trusted an
     return request.tools
       ? Response.json({ choices: [{ message: { tool_calls: [] } }] })
       : Response.json({
-          choices: [{ message: { content: '{"answer":"错误来源[99]","citations":[99]}' } }],
+          choices: [
+            {
+              message: {
+                content: '{"answer":"错误来源[99]","citations":[99]}',
+              },
+            },
+          ],
         });
   });
   await assert.rejects(
@@ -293,7 +319,11 @@ test('eligibility questions always compare the server-owned profile, including p
     if (previous === undefined) delete process.env.AI_API_KEY;
     else process.env.AI_API_KEY = previous;
   });
-  const profile = { ...emptyProfile(), school: 'PRIVATE_CURRENT_SCHOOL', education: '本科' };
+  const profile = {
+    ...emptyProfile(),
+    school: 'PRIVATE_CURRENT_SCHOOL',
+    education: '本科',
+  };
   let checked = false;
   t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
     const request = JSON.parse(String(options.body));
@@ -358,9 +388,14 @@ test('missing redundant citation arrays are recovered only from explicit valid i
     const request = JSON.parse(String(options.body));
     return request.tools
       ? Response.json({ choices: [{ message: { tool_calls: [] } }] })
-      : Response.json({ choices: [{ message: { content: '{"answer":"视频材料见原文[1]。"}' } }] });
+      : Response.json({
+          choices: [{ message: { content: '{"answer":"视频材料见原文[1]。"}' } }],
+        });
   });
-  const result = await workflowAnswer('视频要求', chunks, documents, [], { fields, tasks: [] });
+  const result = await workflowAnswer('视频要求', chunks, documents, [], {
+    fields,
+    tasks: [],
+  });
   assert.equal(result.sources.length, 1);
   assert.equal(result.text, '视频材料见原文[1]。');
 });

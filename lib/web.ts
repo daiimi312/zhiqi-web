@@ -10,7 +10,8 @@ import { publicTrack } from './browser-web.ts';
 
 // 页面根据固定故障代号决定是否尝试浏览器读取，不把登录或参数错误误当成网络故障。
 export class WebReadError extends Error {
-  readonly code: 'WEB_NETWORK_UNAVAILABLE' | 'WEB_TIMEOUT' | 'WEB_DNS_FAILED';
+  readonly code:
+    'WEB_NETWORK_UNAVAILABLE' | 'WEB_TIMEOUT' | 'WEB_DNS_FAILED' | 'BOXUEGU_LOGIN_REQUIRED';
   constructor(code: WebReadError['code'], message: string) {
     super(message);
     this.name = 'WebReadError';
@@ -29,9 +30,13 @@ export type WebSnapshot = {
 const MAX_BYTES = 4 * 1024 * 1024;
 // 网页文字超过八万个字符时提示用户选择所需片段，不静默截断。
 const MAX_TEXT = 80000;
+const DEFAULT_PUBLIC_DOH = [
+  'https://dns.alidns.com/resolve',
+  'https://cloudflare-dns.com/dns-query',
+];
 // 空壳动态页面使用明确提示，不误报为必须登录。
 const unreadable =
-  '未能读取有效网页正文。初始页面未提供足够正文，可能由脚本动态加载；这不代表页面需要登录。请粘贴正文或上传文件。';
+  '未能读取有效网页正文。页面可能由脚本动态加载或需要登录，请使用公开可访问的通知链接，或粘贴正文、上传文件。';
 
 /**
  * 只允许可路由的公网地址，拒绝环回、私网、保留地址和 IPv4 映射绕过。
@@ -170,11 +175,24 @@ async function download(url: URL, signal: AbortSignal) {
       ]);
   // DNS 完成后仍需检查总超时是否已经触发。
   signal.throwIfAborted();
-  // 没有地址或任一结果不属于公网时拒绝连接。
-  if (!addresses.length || addresses.some((item) => !publicAddress(item.address)))
+  // 代理软件常把所有域名映射到 198.18.0.0/15。该段不是目标地址，
+  // 先用配置的可信 DoH 验证域名真实解析结果，再保留原 hostname 走系统代理。
+  const fakeProxyAnswers =
+    addresses.length > 0 && addresses.every((item) => isFakeProxyAddress(item.address));
+  const validatedAddresses = fakeProxyAnswers
+    ? await resolvePublicDoh(hostname, signal)
+    : addresses;
+  // 没有地址或任一真实结果不属于公网时拒绝连接；混合 fake 与真实地址也不降级。
+  if (
+    !validatedAddresses.length ||
+    validatedAddresses.some((item) => !publicAddress(item.address)) ||
+    (addresses.some((item) => isFakeProxyAddress(item.address)) && !fakeProxyAnswers)
+  )
     throw new Error('仅支持公开网页，不支持本机或内网地址');
+  // DoH 只用于安全校验，不用于固定连接地址：固定到公网 IP 会绕过本机 fake-IP 代理。
+  const pinAddress = fakeProxyAnswers ? undefined : validatedAddresses;
   // 优先取已验证的 IPv4，没有时才用合法 IPv6。
-  const target = addresses.find((item) => item.family === 4) || addresses[0];
+  const target = pinAddress?.find((item) => item.family === 4) || pinAddress?.[0];
   // 实际连接固定到已验证地址，每次跳转也重新执行相同检查。
   // 按原协议选择传输方式，HTTPS 保持正常证书校验。
   const transport = url.protocol === 'https:' ? https : http;
@@ -185,8 +203,20 @@ async function download(url: URL, signal: AbortSignal) {
       agent: false,
       signal,
       autoSelectFamily: false,
-      family: target.family,
-      lookup: (_host, _options, callback) => callback(null, target.address, target.family),
+      ...(target
+        ? {
+            family: target.family,
+            lookup: (
+              _host: string,
+              _options: unknown,
+              callback: (
+                error: NodeJS.ErrnoException | null,
+                address: string,
+                family: number,
+              ) => void,
+            ) => callback(null, target.address, target.family),
+          }
+        : {}),
       // 公开正文接口返回 JSON，需明确声明 Accept，避免接口返回 406。
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; Zhiqi/1.0; NoticeReader)',
@@ -268,6 +298,69 @@ async function download(url: URL, signal: AbortSignal) {
   });
 }
 
+function isFakeProxyAddress(address: string) {
+  try {
+    return (
+      ipaddr.process(address).kind() === 'ipv4' &&
+      ipaddr.process(address).match(ipaddr.parse('198.18.0.0'), 15)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function dohAnswers(payload: unknown) {
+  const root = payload as {
+    Answer?: { data?: unknown }[];
+    answer?: { data?: unknown }[];
+  };
+  return [...(root.Answer || []), ...(root.answer || [])]
+    .map((entry) => entry.data)
+    .filter((value): value is string => typeof value === 'string' && isIP(value) !== 0)
+    .map((address) => ({ address, family: isIP(address) }));
+}
+
+async function resolvePublicDoh(hostname: string, signal: AbortSignal) {
+  const configured = process.env.ZHIQI_PUBLIC_DNS_DOH?.split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const endpoints = configured?.length ? configured : DEFAULT_PUBLIC_DOH;
+  for (const endpoint of endpoints) {
+    let base: URL;
+    try {
+      base = new URL(endpoint);
+    } catch {
+      continue;
+    }
+    if (base.protocol !== 'https:' || base.username || base.password) continue;
+    try {
+      const answers: { address: string; family: number }[] = [];
+      for (const type of ['A', 'AAAA']) {
+        const query = new URL(base);
+        query.searchParams.set('name', hostname);
+        query.searchParams.set('type', type);
+        const response = await fetch(query, {
+          headers: { Accept: 'application/dns-json, application/json' },
+          credentials: 'omit',
+          redirect: 'error',
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+        });
+        if (!response.ok) throw new Error(`DoH returned ${response.status}`);
+        const records = dohAnswers(await response.json());
+        answers.push(...records);
+      }
+      // An empty response is not proof of public reachability. Fail closed.
+      if (!answers.length || answers.some((item) => !publicAddress(item.address)))
+        throw new Error('DoH resolved to a non-public address');
+      return answers;
+    } catch (error) {
+      // Try the next configured resolver without exposing provider diagnostics.
+    }
+  }
+  if (signal.aborted) signal.throwIfAborted();
+  throw new WebReadError('WEB_DNS_FAILED', '无法通过可信公共 DNS 验证网页地址，请重试或粘贴正文');
+}
+
 /**
  * 读取可公开访问的页面并保存正文快照及最终链接。动态页面缺少正文时明确提示用户粘贴或上传。
  */
@@ -279,10 +372,19 @@ export async function readWebPage(input: string): Promise<WebSnapshot> {
   try {
     // This public Nuxt page loads its notice from a read-only public JSON endpoint.
     // Keep the adapter narrowly scoped; download still validates/pins DNS and bounds bytes.
-    if (
-      ['www.boxuegu.com', 'boxuegu.com'].includes(url.hostname) &&
-      /^\/matchTrack\/detail\/?$/.test(url.pathname)
-    ) {
+    const boxuegu = [
+      'www.boxuegu.com',
+      'boxuegu.com',
+      'm.boxuegu.com',
+      'xuexi.boxuegu.com',
+    ].includes(url.hostname);
+    const participantPage = boxuegu && /^\/matchProcess\/?$/.test(url.pathname);
+    if (participantPage || (boxuegu && /^\/matchTrack\/detail\/?$/.test(url.pathname))) {
+      const inaccessible = () =>
+        new WebReadError(
+          'BOXUEGU_LOGIN_REQUIRED',
+          '这是传智杯参赛流程页面，内容由脚本加载，匿名访问未取得正文。请登录后复制正文，上传通知 PDF 或截图，或改用公开赛事通知链接。',
+        );
       // 特定比赛页只读取原链接里的赛道 ID。
       const id = url.searchParams.get('id');
       // 赛道 ID 只允许有限长度数字。
@@ -290,19 +392,37 @@ export async function readWebPage(input: string): Promise<WebSnapshot> {
       // 适配范围限定到此平台固定公开只读接口。
       const api = new URL('https://gateway.boxuegu.com/portal-marketing/competition/track/detail');
       // 用查询参数编码构造请求，不能把任意字符串拼入地址。
-      api.search = new URLSearchParams({ id, includeDetail: 'true' }).toString();
+      api.search = new URLSearchParams({
+        id,
+        includeDetail: 'true',
+      }).toString();
       // 固定公开接口也经过相同的 DNS、体积和超时检查。
       const result = await download(api, signal);
       // 适配接口没有正文或发生跳转时直接终止。
-      if (!result.body || result.location) throw new Error(unreadable);
+      if (!result.body || result.location)
+        throw participantPage ? inaccessible() : new Error(unreadable);
       // 接口响应按 UTF-8 JSON 解析并继续检查字段。
-      const payload = JSON.parse(result.body.toString('utf8'));
-      if (payload.code !== 200 || typeof payload.data?.detailContent !== 'string')
-        throw new Error('比赛平台未提供公开正文，请稍后重试');
+      let payload: {
+        code?: number;
+        data?: { detailContent?: unknown; name?: unknown };
+      };
+      try {
+        payload = JSON.parse(result.body.toString('utf8'));
+      } catch {
+        throw participantPage ? inaccessible() : new Error('比赛平台未提供公开正文，请稍后重试');
+      }
+      if (!payload || payload.code !== 200 || typeof payload.data?.detailContent !== 'string')
+        throw participantPage ? inaccessible() : new Error('比赛平台未提供公开正文，请稍后重试');
       // 接口返回的 HTML 正文继续走脚本和导航清理。
-      const extracted = extractWebText(
-        `<html><body><main>${payload.data.detailContent}</main></body></html>`,
-      );
+      let extracted: ReturnType<typeof extractWebText>;
+      try {
+        extracted = extractWebText(
+          `<html><body><main>${payload.data.detailContent}</main></body></html>`,
+        );
+      } catch (error) {
+        if (participantPage) throw inaccessible();
+        throw error;
+      }
       return {
         ...extracted,
         title: String(payload.data.name || '比赛通知').slice(0, 160),
@@ -354,6 +474,7 @@ export async function readWebPage(input: string): Promise<WebSnapshot> {
     // 超过跳转预算就停止，不追踪无限重定向。
     throw new Error('网页跳转次数过多，请使用最终页面链接');
   } catch (error) {
+    if (error instanceof WebReadError && error.code === 'BOXUEGU_LOGIN_REQUIRED') throw error;
     // 超时返回可重试或粘贴正文的提示。
     if (signal.aborted)
       throw new WebReadError('WEB_TIMEOUT', '服务器读取网页超时，请重试或改用粘贴正文');

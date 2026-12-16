@@ -65,7 +65,9 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
             JSON.stringify({
               choices: [
                 {
-                  delta: { content: modelFailure === 'stream' ? '{"ok":false}' : '{"ok":true}' },
+                  delta: {
+                    content: modelFailure === 'stream' ? '{"ok":false}' : '{"ok":true}',
+                  },
                   finish_reason: 'stop',
                 },
               ],
@@ -84,7 +86,10 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
                         {
                           id: 'deployment-call',
                           type: 'function',
-                          function: { name: 'deployment_probe', arguments: '{"ok":true}' },
+                          function: {
+                            name: 'deployment_probe',
+                            arguments: '{"ok":true}',
+                          },
                         },
                       ],
                     },
@@ -92,7 +97,13 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
           ],
         });
       return Response.json({
-        choices: [{ message: { content: modelFailure === 'json' ? 'not JSON' : '{"ok":true}' } }],
+        choices: [
+          {
+            message: {
+              content: modelFailure === 'json' ? 'not JSON' : '{"ok":true}',
+            },
+          },
+        ],
       });
     },
   );
@@ -101,7 +112,11 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
     handleAuth(
       new Request(`http://localhost/api/auth/${action}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-real-ip': randomUUID(), Cookie: session },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-real-ip': randomUUID(),
+          Cookie: session,
+        },
         body: JSON.stringify(
           action === 'setup' ? { model, ...(body as Record<string, unknown>) } : body,
         ),
@@ -184,11 +199,18 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         process.env.SMTP_URL = 'smtps://sender:legacy-test-password@smtp.example.com:465';
         process.env.MAIL_FROM = 'sender@example.com';
         await assert.rejects(
-          auth('code', { contact: 'intruder@example.com', purpose: 'register' }),
+          auth('code', {
+            contact: 'intruder@example.com',
+            purpose: 'register',
+          }),
           (error) => error instanceof AuthError && error.status === 409,
         );
         await assert.rejects(
-          auth('register', { contact: 'intruder@example.com', username: 'intruder', password }),
+          auth('register', {
+            contact: 'intruder@example.com',
+            username: 'intruder',
+            password,
+          }),
           (error) => error instanceof AuthError && error.status === 409,
         );
         assert.equal(outbox.length, 0);
@@ -219,7 +241,12 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         for (const failure of ['authorization', 'json', 'tools', 'stream']) {
           modelFailure = failure;
           await assert.rejects(
-            auth('setup', { token, username: 'failed_owner', password, confirmPassword: password }),
+            auth('setup', {
+              token,
+              username: 'failed_owner',
+              password,
+              confirmPassword: password,
+            }),
           );
           assert.equal(Number((await query('SELECT COUNT(*) AS total FROM users'))[0].total), 0);
           assert.equal(await readSiteSetting('installation'), undefined);
@@ -233,7 +260,12 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
       async () => {
         const results = await Promise.allSettled(
           ['deployer_one', 'deployer_two'].map((username) =>
-            auth('setup', { token, username, password, confirmPassword: password }),
+            auth('setup', {
+              token,
+              username,
+              password,
+              confirmPassword: password,
+            }),
           ),
         );
         const winners = results.filter((result) => result.status === 'fulfilled');
@@ -255,10 +287,18 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         assert.equal(await installationRequired(), false);
         await assert.rejects(installationToken(), /不能重新初始化/);
         await assert.rejects(
-          auth('setup', { token, username: 'another_owner', password, confirmPassword: password }),
+          auth('setup', {
+            token,
+            username: 'another_owner',
+            password,
+            confirmPassword: password,
+          }),
           (error) => error instanceof AuthError && error.status === 409,
         );
-        const signedIn = await auth('login', { identifier: owner!.username, password });
+        const signedIn = await auth('login', {
+          identifier: owner!.username,
+          password,
+        });
         assert.equal(signedIn.status, 200);
       },
     );
@@ -270,7 +310,13 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
           process.execPath,
           ['--experimental-strip-types', 'scripts/check-mail.mjs'],
           {
-            env: { ...process.env, MAIL_FROM: '', SMTP_URL: '', SMTP_PROVIDER: '', SMTP_HOST: '' },
+            env: {
+              ...process.env,
+              MAIL_FROM: '',
+              SMTP_URL: '',
+              SMTP_PROVIDER: '',
+              SMTP_HOST: '',
+            },
             encoding: 'utf8',
             timeout: 5000,
           },
@@ -304,7 +350,9 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         });
         ordinaryCookie = cookie(registered);
         const ordinary = await currentUser(
-          new Request('http://localhost', { headers: { Cookie: ordinaryCookie } }),
+          new Request('http://localhost', {
+            headers: { Cookie: ordinaryCookie },
+          }),
         );
         owned.push(ordinary!.id);
         assert.equal(ordinary?.contactVerified, true);
@@ -367,7 +415,10 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
           (error) => error instanceof AuthError && error.status === 502,
         );
         assert.equal((await mailEnvironment()).SMTP_PROVIDER, 'qq');
-        await settings('PUT', { ...switched, password: '163-authorization-test' });
+        await settings('PUT', {
+          ...switched,
+          password: '163-authorization-test',
+        });
         assert.equal((await mailEnvironment()).SMTP_PROVIDER, '163');
         await sendVerificationEmail('delivery-check@example.com', '验证码 123456');
         assert.equal(transports.at(-1)?.service, '163');
@@ -407,7 +458,11 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         const [record] = await query('SELECT body FROM site_settings WHERE id=?', ['mail']);
         assert.ok(!String(record.body).includes('oauth-access-test-secret'));
         await assert.rejects(
-          settings('PUT', { ...oauth, accessToken: '', clientId: 'another-application' }),
+          settings('PUT', {
+            ...oauth,
+            accessToken: '',
+            clientId: 'another-application',
+          }),
           (error) => error instanceof AuthError && error.status === 502,
         );
         assert.equal(
@@ -494,7 +549,12 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
         }
         assert.equal(await installationRequired(), false);
         await assert.rejects(
-          auth('setup', { token, username: 'replacement', password, confirmPassword: password }),
+          auth('setup', {
+            token,
+            username: 'replacement',
+            password,
+            confirmPassword: password,
+          }),
           (error) => error instanceof AuthError && error.status === 409,
         );
       },
