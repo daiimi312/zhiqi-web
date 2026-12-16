@@ -130,7 +130,7 @@ export async function workspaceAccess(
   let scope = await teamWorkspaceScope(workspaceId, userId);
   if (!scope) {
     const [sameTeam] = await query(
-      "SELECT a.user_id FROM team_members a INNER JOIN team_members lead ON lead.team_id=a.team_id INNER JOIN teams t ON t.id=a.team_id WHERE a.user_id=? AND lead.user_id=? AND lead.role='leader' AND t.dissolved_at IS NULL LIMIT 1",
+      "SELECT a.user_id FROM team_members a INNER JOIN team_members leader_member ON leader_member.team_id=a.team_id INNER JOIN teams t ON t.id=a.team_id WHERE a.user_id=? AND leader_member.user_id=? AND leader_member.role='leader' AND t.dissolved_at IS NULL LIMIT 1",
       [userId, ownerId],
     );
     if (sameTeam) {
@@ -193,7 +193,7 @@ export async function ownedWorkspaceDto(workspace: Workspace, userId: string) {
 
 export async function synchronizeVisibleTeamWorkspaces(userId: string) {
   const leaders = await query(
-    "SELECT DISTINCT lead.user_id FROM team_members actor INNER JOIN teams t ON t.id=actor.team_id AND t.dissolved_at IS NULL INNER JOIN team_members lead ON lead.team_id=t.id AND lead.role='leader' WHERE actor.user_id=?",
+    "SELECT DISTINCT leader_member.user_id FROM team_members actor INNER JOIN teams t ON t.id=actor.team_id AND t.dissolved_at IS NULL INNER JOIN team_members leader_member ON leader_member.team_id=t.id AND leader_member.role='leader' WHERE actor.user_id=?",
     [userId],
   );
   for (const leader of leaders) await linkUnassignedWorkspaces(String(leader.user_id));

@@ -67,7 +67,7 @@ export async function advisedTeams(userId: string) {
   const rows = await query(
     `SELECT t.id,t.name,tt.added_at,
        (SELECT COUNT(*) FROM team_members m WHERE m.team_id=t.id) AS member_count,
-       (SELECT lead.real_name FROM team_members lead WHERE lead.team_id=t.id AND lead.role='leader' LIMIT 1) AS leader_name
+       (SELECT leader_member.real_name FROM team_members leader_member WHERE leader_member.team_id=t.id AND leader_member.role='leader' LIMIT 1) AS leader_name
      FROM team_teachers tt INNER JOIN teams t ON t.id=tt.team_id AND t.dissolved_at IS NULL
      WHERE tt.teacher_user_id=? ORDER BY tt.added_at DESC,t.id`,
     [userId],
