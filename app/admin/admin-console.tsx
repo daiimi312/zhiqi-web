@@ -745,7 +745,7 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                       <article className="teacher-kpi">
                         <span>学生账号</span>
                         <strong>{overview.stats.students}</strong>
-                        <em>含管理员 {overview.stats.admins} 人</em>
+                        <em>仅统计学生角色，不含教师及管理账号</em>
                       </article>
                       <article
                         className={`teacher-kpi ${overview.stats.teachersPending > 0 ? 'warn' : 'accent'}`}
