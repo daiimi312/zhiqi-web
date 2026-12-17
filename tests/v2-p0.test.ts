@@ -29,7 +29,7 @@ function fixtureWorkspace(overrides: Partial<Workspace> = {}): Workspace {
   return {
     id: randomUUID(),
     title: '测试事项',
-    category: '校园通知',
+    category: '比赛通知',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
     documents: [

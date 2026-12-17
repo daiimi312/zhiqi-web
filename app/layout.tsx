@@ -5,8 +5,8 @@ import './theme-v2.css';
 
 // 浏览器标题和页面描述由根布局统一声明。
 export const metadata: Metadata = {
-  title: '知期 · 让校园通知成为行动',
-  description: '有据可查的校园通知助手，从读懂通知到安排下一步。',
+  title: '知期 · 让通知成为行动',
+  description: '有据可查的通知与比赛行动助手，从读懂通知到安排下一步。',
 };
 
 // 首帧渲染前同步识别 Apple 平台（macOS / iOS / iPadOS），避免液态玻璃样式闪动。

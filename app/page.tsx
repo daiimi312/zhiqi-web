@@ -192,7 +192,7 @@ const navigationMeta: Record<
 > = {
   overview: {
     heading: '我的工作台',
-    subtitle: '汇总校园通知、关键时间与行动进度。',
+    subtitle: '汇总比赛通知、关键时间与行动进度。',
     emptyTitle: '还没有通知事项',
     emptyDesc: '上传文件、粘贴正文或导入公开网页链接，即可自动整理时间、材料与资格要求。',
     primaryLabel: '导入第一份通知',
@@ -262,7 +262,7 @@ const navigationMeta: Record<
     heading: '通知问答',
     subtitle: '围绕已归档的通知原文进行提问，回答附带可回溯页码引用。',
     emptyTitle: '暂无可问答的通知原文',
-    emptyDesc: '导入至少一份校园通知后，即可在此向知期提问报名条件、截止时间或材料细节。',
+    emptyDesc: '导入至少一份通知后，即可在此向知期提问报名条件、截止时间或材料细节。',
     primaryLabel: '导入通知开始问答',
     primaryAction: 'upload-file',
     secondaryLabel: '查看比赛通知',
@@ -956,7 +956,7 @@ function WorkspaceHome({
             <BookOpen size={22} />
           </span>
           <span>
-            知期<small>校园通知助手</small>
+            知期<small>通知与比赛行动助手</small>
           </span>
         </a>
         <div className="workspace-label">个人工作空间</div>

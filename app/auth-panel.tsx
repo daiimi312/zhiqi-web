@@ -270,11 +270,11 @@ export default function AuthPanel({
               <BookOpen size={22} />
             </span>
             <span>
-              知期<small>校园通知助手</small>
+              知期<small>通知与比赛行动助手</small>
             </span>
           </div>
           <h2>
-            校园通知，
+            比赛通知，
             <br />
             一处整理。
           </h2>
