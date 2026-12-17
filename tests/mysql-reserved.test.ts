@@ -38,7 +38,8 @@ test(
   { skip: !process.env.TEST_MYSQL_URL && 'Requires the dedicated MySQL test database' },
   async () => {
     const { query, closeStore, withOwner } = await import('../lib/store.ts');
-    const { contactHash, seal } = await import('../lib/crypto.ts');
+    const { contactHash, seal, teacherRealNameHash } = await import('../lib/crypto.ts');
+    const { handleAuth, hashPassword } = await import('../lib/auth.ts');
     const { listAccessibleWorkspaces } = await import('../lib/p1.ts');
     const { handleCompetitionRequest } = await import('../lib/competition.ts');
     const suffix = randomBytes(4).toString('hex');
@@ -46,12 +47,32 @@ test(
     const username = `mysql_alias_${suffix}`;
     await query(
       'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password,created_at) VALUES (?,?,?,?,?,?,?)',
-      [userId, username, contactHash(`unused:${suffix}`), seal(''), 0, 'test-hash', Date.now()],
+      [
+        userId,
+        username,
+        contactHash(`unused:${suffix}`),
+        seal(''),
+        0,
+        await hashPassword(suffix),
+        Date.now(),
+      ],
     );
-    await query("INSERT INTO teacher_applications (user_id,teacher_status) VALUES (?,'verified')", [
-      userId,
-    ]);
+    const name = `测试教师 ${suffix}`;
+    await query(
+      "INSERT INTO teacher_applications (user_id,teacher_status,profile) VALUES (?,'verified',?)",
+      [userId, seal(JSON.stringify({ realName: name }))],
+    );
     try {
+      await closeStore();
+      const [stored] = await query(
+        'SELECT real_name_hash FROM teacher_applications WHERE user_id=?',
+        [userId],
+      );
+      assert.equal(stored.real_name_hash, teacherRealNameHash(name));
+      const [index] = await query(
+        "SELECT NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='teacher_applications' AND INDEX_NAME='teacher_real_name' AND COLUMN_NAME='real_name_hash'",
+      );
+      assert.equal(Number(index.NON_UNIQUE), 1);
       assert.deepEqual(await withOwner(userId, () => listAccessibleWorkspaces(userId)), []);
       const context = await withOwner(userId, () =>
         handleCompetitionRequest(
@@ -67,7 +88,21 @@ test(
       assert.ok(Array.isArray(payload.competitions));
       const workspaces = await withOwner(userId, () => listAccessibleWorkspaces(userId));
       assert.deepEqual(workspaces, []);
+      const response = await handleAuth(
+        new Request('http://localhost/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: `测试教师\t ${suffix.toUpperCase()}`,
+            password: suffix,
+            role: 'teacher',
+          }),
+        }),
+        'login',
+      );
+      assert.equal((await response.json()).username, username);
     } finally {
+      await query('DELETE FROM sessions WHERE user_id=?', [userId]);
       await query('DELETE FROM teacher_applications WHERE user_id=?', [userId]);
       await query('DELETE FROM audit_events WHERE actor_id=?', [userId]);
       await query('DELETE FROM users WHERE id=?', [userId]);

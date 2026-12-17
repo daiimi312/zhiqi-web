@@ -20,7 +20,7 @@ const globals = globalThis as unknown as {
   zhiqiLocal?: DatabaseSync;
   zhiqiReady?: { version: number; promise: Promise<void> };
 };
-const schemaVersion = 7;
+const schemaVersion = 8;
 // 为当前异步事务保存专用 MySQL 连接，不与并发请求共用事务状态。
 const connection = new AsyncLocalStorage<PoolConnection>();
 // 为当前异步请求保存已登录用户 ID，后续资料查询都从这里取归属。
@@ -123,6 +123,7 @@ async function init() {
     `CREATE TABLE IF NOT EXISTS class_members (id VARCHAR(36) PRIMARY KEY, class_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, role VARCHAR(16) NOT NULL, real_name LONGTEXT NOT NULL, student_number LONGTEXT, student_number_hash VARCHAR(64), joined_at BIGINT NOT NULL, UNIQUE (class_id,user_id), UNIQUE (class_id,student_number_hash)${useMysql() ? ', INDEX class_roster (class_id,role,joined_at), INDEX class_user (user_id,class_id)' : ''})`,
     // 新业务以比赛和队伍为单位；旧班级表仅供兼容迁移，不作为新接口的授权来源。
     `CREATE TABLE IF NOT EXISTS competitions (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(36) NOT NULL, name VARCHAR(120) NOT NULL, description TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL${useMysql() ? ', INDEX competition_owner (owner_id,created_at)' : ''})`,
+    'CREATE TABLE IF NOT EXISTS advised_competitions (scope_hash VARCHAR(64) PRIMARY KEY, competition_id VARCHAR(36) NOT NULL UNIQUE, owner_id VARCHAR(36) NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0)',
     `CREATE TABLE IF NOT EXISTS competition_collaborators (competition_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, invited_by VARCHAR(36) NOT NULL, joined_at BIGINT NOT NULL, PRIMARY KEY (competition_id,user_id))`,
     `CREATE TABLE IF NOT EXISTS teams (id VARCHAR(36) PRIMARY KEY, name VARCHAR(120) NOT NULL, created_by VARCHAR(36) NOT NULL, created_at BIGINT NOT NULL, dissolved_at BIGINT${useMysql() ? ', INDEX team_creator (created_by,created_at)' : ''})`,
     `CREATE TABLE IF NOT EXISTS team_members (id VARCHAR(36) PRIMARY KEY, team_id VARCHAR(36) NOT NULL, user_id VARCHAR(36) NOT NULL, role VARCHAR(16) NOT NULL, real_name LONGTEXT NOT NULL, student_number LONGTEXT, student_number_hash VARCHAR(64), joined_at BIGINT NOT NULL, UNIQUE (team_id,user_id), UNIQUE (team_id,student_number_hash)${useMysql() ? ', INDEX team_roster (team_id,role,joined_at), INDEX team_user (user_id,team_id)' : ''})`,

@@ -22,6 +22,12 @@ import { readMaterialStatuses } from './remind.ts';
 import { isSiteAdministrator } from './installation.ts';
 import { requireTeacher, teacherStatusFor, TeacherAuthError } from './teacher-auth.ts';
 import { addTeamTeacher, advisedTeams, teamTeachers } from './team-teachers.ts';
+import {
+  competitionManagerParams,
+  detachAdvisedCompetitions,
+  managesCompetition,
+  syncAdvisedCompetitions,
+} from './advised-competitions.ts';
 import { getTeacherContext, listNoticeTemplates, listTeacherNotices } from './p1.ts';
 
 class CompetitionError extends Error {
@@ -52,19 +58,17 @@ const noticeView = (row: Awaited<ReturnType<typeof query>>[number]) => ({
 
 async function competitionAccess(id: string, userId: string) {
   const [row] = await query(
-    'SELECT id,owner_id,name,description,created_at,updated_at FROM competitions WHERE id=?',
-    [id],
+    `SELECT c.*, ac.competition_id AS advised_id, COALESCE(ac.owner_id,c.owner_id) AS manager_id FROM competitions c
+     LEFT JOIN advised_competitions ac ON ac.competition_id=c.id
+     WHERE c.id=? AND ${managesCompetition('c')}`,
+    [id, ...competitionManagerParams(userId)],
   );
   if (!row) throw new CompetitionError('比赛不存在或无权访问', 404);
-  const owner = String(row.owner_id) === userId;
-  const [collab] = owner
-    ? []
-    : await query(
-        'SELECT user_id FROM competition_collaborators WHERE competition_id=? AND user_id=?',
-        [id, userId],
-      );
-  if (!owner && !collab) throw new CompetitionError('比赛不存在或无权访问', 404);
-  return { row, role: owner ? 'owner' : 'collaborator' };
+  return {
+    row,
+    role: String(row.manager_id) === userId ? 'owner' : 'collaborator',
+    automatic: Boolean(row.advised_id),
+  };
 }
 
 async function teamRole(teamId: string, userId: string) {
@@ -141,13 +145,14 @@ async function createCompetition(input: unknown, userId: string) {
 
 async function listCompetitions(userId: string) {
   const rows = await query(
-    'SELECT id,name,description,created_at FROM competitions WHERE owner_id=? UNION SELECT c.id,c.name,c.description,c.created_at FROM competitions c INNER JOIN competition_collaborators x ON x.competition_id=c.id WHERE x.user_id=? ORDER BY created_at DESC',
-    [userId, userId],
+    `SELECT c.*, ac.competition_id AS advised_id, COALESCE(ac.owner_id,c.owner_id) AS manager_id FROM competitions c
+     LEFT JOIN advised_competitions ac ON ac.competition_id=c.id
+     WHERE ${managesCompetition('c')} ORDER BY c.created_at DESC,c.id`,
+    competitionManagerParams(userId),
   );
   const items = [];
   for (const row of rows) {
     const id = String(row.id);
-    const [owner] = await query('SELECT owner_id FROM competitions WHERE id=?', [id]);
     const [teams] = await query(
       'SELECT COUNT(*) AS n FROM competition_teams WHERE competition_id=? AND status=?',
       [id, 'active'],
@@ -169,7 +174,8 @@ async function listCompetitions(userId: string) {
       id,
       name: String(row.name),
       description: String(row.description || ''),
-      role: String(owner?.owner_id) === userId ? 'owner' : 'collaborator',
+      role: String(row.manager_id) === userId ? 'owner' : 'collaborator',
+      ...(row.advised_id ? { automatic: true } : {}),
       teamCount: Number(teams?.n || 0),
       noticeCount: Number(notices?.n || 0),
       pendingReviewCount: Number(pending?.n || 0),
@@ -353,7 +359,8 @@ async function joinCompetition(input: unknown, userId: string) {
       [competitionId],
     );
     if (!competition) throw new CompetitionError('比赛不存在', 404);
-    await competitionAccess(competitionId, String(invite.created_by));
+    const access = await competitionAccess(competitionId, String(invite.created_by));
+    if (access.automatic) throw new CompetitionError('指导比赛由共享事项同步入赛', 409);
     if (String(invite.role) === 'teacher') {
       await requireTeacher(userId);
       await requireTeacher(String(invite.created_by));
@@ -806,10 +813,10 @@ async function competitionDashboard(
       [competitionId, currentNoticeId],
     );
     const [counts] = await query(
-      "SELECT COUNT(r.read_at) AS reads, COUNT(r.confirmed_at) AS confirmations FROM team_notice_receipts r INNER JOIN team_members tm ON tm.team_id=r.team_id AND tm.user_id=r.user_id INNER JOIN competition_teams ct ON ct.team_id=r.team_id AND ct.competition_id=? AND ct.status='active' WHERE r.notice_id=?",
+      "SELECT COUNT(r.read_at) AS read_count, COUNT(r.confirmed_at) AS confirmations FROM team_notice_receipts r INNER JOIN team_members tm ON tm.team_id=r.team_id AND tm.user_id=r.user_id INNER JOIN competition_teams ct ON ct.team_id=r.team_id AND ct.competition_id=? AND ct.status='active' WHERE r.notice_id=?",
       [competitionId, currentNoticeId],
     );
-    const readCount = Number(counts?.reads ?? 0);
+    const readCount = Number(counts?.read_count ?? 0);
     const confirmedCount = Number(counts?.confirmations ?? 0);
     const memberCount = summary.memberCount;
     const packs = { submitted: 0, reviewed: 0, pending: 0 };
@@ -1138,8 +1145,10 @@ export async function handleCompetitionRequest(
           )))
     )
       return null;
-    if (resource === 'competitions' && !id && method === 'GET')
+    if (resource === 'competitions' && !id && method === 'GET') {
+      await syncAdvisedCompetitions(userId);
       return json({ competitions: await listCompetitions(userId) });
+    }
     if (resource === 'competitions' && !id && method === 'POST')
       return json({ competition: await createCompetition(await body(), userId) }, 201);
     if (resource === 'competitions' && id === 'mine' && method === 'GET') {
@@ -1161,6 +1170,7 @@ export async function handleCompetitionRequest(
       });
     }
     if (resource === 'teacher' && id === 'context' && method === 'GET') {
+      await syncAdvisedCompetitions(userId);
       const competitions = await listCompetitions(userId);
       const [user] = await query('SELECT username FROM users WHERE id=?', [userId]);
       const classes = await legacyTeacherClasses(userId);
@@ -1298,8 +1308,8 @@ export async function handleCompetitionRequest(
             [competitionId],
           )
         : await query(
-            'SELECT n.* FROM competition_notices n INNER JOIN competitions c ON c.id=n.competition_id WHERE c.owner_id=? OR EXISTS (SELECT 1 FROM competition_collaborators cc WHERE cc.competition_id=c.id AND cc.user_id=?) ORDER BY n.created_at DESC',
-            [userId, userId],
+            `SELECT n.* FROM competition_notices n INNER JOIN competitions c ON c.id=n.competition_id WHERE ${managesCompetition('c')} ORDER BY n.created_at DESC`,
+            competitionManagerParams(userId),
           );
       return json({
         notices: [
@@ -1318,8 +1328,8 @@ export async function handleCompetitionRequest(
             [competitionId],
           )
         : await query(
-            'SELECT t.* FROM competition_notice_templates t INNER JOIN competitions c ON c.id=t.competition_id WHERE c.owner_id=? OR EXISTS (SELECT 1 FROM competition_collaborators x WHERE x.competition_id=c.id AND x.user_id=?) ORDER BY t.created_at DESC',
-            [userId, userId],
+            `SELECT t.* FROM competition_notice_templates t INNER JOIN competitions c ON c.id=t.competition_id WHERE ${managesCompetition('c')} ORDER BY t.created_at DESC`,
+            competitionManagerParams(userId),
           );
       return json({
         templates: [
@@ -1460,7 +1470,8 @@ export async function handleCompetitionRequest(
       return json({ deleted: true });
     }
     if (resource === 'competitions' && id && action === 'invitations' && method === 'POST') {
-      await competitionAccess(id, userId);
+      const access = await competitionAccess(id, userId);
+      if (access.automatic) throw new CompetitionError('指导比赛由共享事项同步入赛和协管', 409);
       const input = z
         .object({
           role: z.enum(['team', 'teacher']),
@@ -1485,17 +1496,25 @@ export async function handleCompetitionRequest(
     if (resource === 'competitions' && id && action === 'teachers') {
       const access = await competitionAccess(id, userId);
       if (!target && method === 'GET') {
-        const teachers = await query(
-          'SELECT cc.user_id,cc.joined_at,u.username FROM competition_collaborators cc LEFT JOIN users u ON u.id=cc.user_id WHERE cc.competition_id=? ORDER BY cc.joined_at',
-          [id],
-        );
-        const [owner] = await query('SELECT username FROM users WHERE id=?', [
-          String(access.row.owner_id),
-        ]);
+        const ownerId = String(access.row.manager_id);
+        const teachers = access.automatic
+          ? await query(
+              `SELECT tt.teacher_user_id AS user_id,MIN(tt.added_at) AS joined_at,u.username
+               FROM competition_teams ct INNER JOIN teams t ON t.id=ct.team_id AND t.dissolved_at IS NULL
+               INNER JOIN team_teachers tt ON tt.team_id=t.id INNER JOIN users u ON u.id=tt.teacher_user_id
+               WHERE ct.competition_id=? AND ct.status='active' AND tt.teacher_user_id<>?
+               GROUP BY tt.teacher_user_id,u.username ORDER BY joined_at,tt.teacher_user_id`,
+              [id, ownerId],
+            )
+          : await query(
+              'SELECT cc.user_id,cc.joined_at,u.username FROM competition_collaborators cc LEFT JOIN users u ON u.id=cc.user_id WHERE cc.competition_id=? ORDER BY cc.joined_at',
+              [id],
+            );
+        const [owner] = await query('SELECT username FROM users WHERE id=?', [ownerId]);
         return json({
           teachers: [
             {
-              userId: String(access.row.owner_id),
+              userId: ownerId,
               username: String(owner?.username ?? ''),
               role: 'owner',
               joinedAt: iso(access.row.created_at),
@@ -1510,6 +1529,7 @@ export async function handleCompetitionRequest(
         });
       }
       if (target && method === 'DELETE' && access.role === 'owner') {
+        if (access.automatic) throw new CompetitionError('请在队伍中调整指导教师关系', 409);
         await transaction(async () => {
           const [teacher] = await query(
             'SELECT user_id FROM competition_collaborators WHERE competition_id=? AND user_id=?',
@@ -1540,10 +1560,13 @@ export async function handleCompetitionRequest(
             await competitionAccess(id, userId);
           }
           const [entry] = await query(
-            "SELECT id FROM competition_teams WHERE competition_id=? AND team_id=? AND status='active'",
+            `SELECT ct.id,ac.competition_id AS advised_id FROM competition_teams ct
+             LEFT JOIN advised_competitions ac ON ac.competition_id=ct.competition_id
+             WHERE ct.competition_id=? AND ct.team_id=? AND ct.status='active'`,
             [id, target],
           );
           if (!entry) throw new CompetitionError('参赛队伍不存在', 404);
+          if (entry.advised_id) throw new CompetitionError('指导比赛的参赛关系由共享事项同步', 409);
           await query("UPDATE competition_teams SET status='left' WHERE id=?", [String(entry.id)]);
           await refreshWorkspaceRostersForTeam(target);
         });
@@ -1564,6 +1587,8 @@ export async function handleCompetitionRequest(
           })
           .strict()
           .parse(await body());
+        if (access.automatic && input.name && input.name !== access.row.name)
+          throw new CompetitionError('比赛名称由共享事项标题同步', 409);
         await query('UPDATE competitions SET name=?,description=?,updated_at=? WHERE id=?', [
           input.name ?? String(access.row.name),
           input.description ?? String(access.row.description ?? ''),
@@ -1576,6 +1601,8 @@ export async function handleCompetitionRequest(
       }
       if (method === 'DELETE' && access.role === 'owner') {
         await transaction(async () => {
+          if (access.automatic)
+            await query('UPDATE advised_competitions SET dismissed=1 WHERE competition_id=?', [id]);
           await query("UPDATE competition_teams SET status='left' WHERE competition_id=?", [id]);
           await query('DELETE FROM competition_collaborators WHERE competition_id=?', [id]);
           await query('DELETE FROM invitations WHERE scope_type=? AND scope_id=?', [
@@ -1718,6 +1745,7 @@ export async function handleCompetitionRequest(
           id,
           teacherId,
         ]);
+        await detachAdvisedCompetitions(id);
       });
       return json({ removed: true });
     }

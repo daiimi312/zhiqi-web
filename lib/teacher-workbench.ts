@@ -2,6 +2,11 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { readJson } from './api-errors.ts';
+import {
+  competitionManagerParams,
+  managesCompetition,
+  syncAdvisedCompetitions,
+} from './advised-competitions.ts';
 import { rateLimit } from './auth.ts';
 import { submissionVersions } from './competition.ts';
 import { dataDir, unseal } from './crypto.ts';
@@ -14,15 +19,12 @@ import { decodeWorkspace, query, withOwner } from './store.ts';
 import { requireTeacher, TeacherAuthError } from './teacher-auth.ts';
 import type { NoticeDocument, Source, Workspace } from './types.ts';
 
-const managedCompetition = (alias: string) =>
-  `(${alias}.owner_id=? OR EXISTS (SELECT 1 FROM competition_collaborators cc
-    WHERE cc.competition_id=${alias}.id AND cc.user_id=?))`;
 const advisesTeam = (alias: string) =>
   `EXISTS (SELECT 1 FROM team_teachers tt WHERE tt.team_id=${alias}.id AND tt.teacher_user_id=?)`;
 const availableTeam = (alias: string) =>
   `${alias}.dissolved_at IS NULL AND (${advisesTeam(alias)} OR EXISTS (
     SELECT 1 FROM competition_teams ct INNER JOIN competitions c ON c.id=ct.competition_id
-    WHERE ct.team_id=${alias}.id AND ct.status='active' AND ${managedCompetition('c')}))`;
+    WHERE ct.team_id=${alias}.id AND ct.status='active' AND ${managesCompetition('c')}))`;
 
 const noStore = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
 const json = (body: unknown) => Response.json(body, { headers: noStore });
@@ -36,15 +38,16 @@ async function requireWorkbench(userId: string) {
 }
 
 async function listTeams(userId: string) {
+  const managerParams = competitionManagerParams(userId);
   const rows = await query(
     `SELECT t.id,t.name,CASE WHEN ${advisesTeam('t')} THEN 1 ELSE 0 END AS advised,
        c.id AS competition_id,c.name AS competition_name
      FROM teams t
      LEFT JOIN competition_teams ct ON ct.team_id=t.id AND ct.status='active'
      LEFT JOIN competitions c ON c.id=ct.competition_id
-       AND (${managedCompetition('c')} OR ${advisesTeam('t')})
+       AND (${managesCompetition('c')} OR ${advisesTeam('t')})
      WHERE ${availableTeam('t')} ORDER BY t.name,t.id,c.name,c.id`,
-    [userId, userId, userId, userId, userId, userId, userId],
+    [userId, ...managerParams, userId, userId, ...managerParams],
   );
   const teams = new Map<
     string,
@@ -92,17 +95,15 @@ async function sharedWorkspaces(userId: string, teamId?: string, workspaceId?: s
      LEFT JOIN competition_teams ct ON ct.competition_id=n.competition_id AND ct.team_id=t.id
      WHERE ${availableTeam('t')}
        AND (links.notice_id IS NULL OR
-         (ct.status='active' AND (${managedCompetition('c')} OR ${advisesTeam('t')})))
+         (ct.status='active' AND (${managesCompetition('c')} OR ${advisesTeam('t')})))
        AND NOT EXISTS (SELECT 1 FROM notice_claims private_claim WHERE private_claim.workspace_id=w.id)
        AND NOT EXISTS (SELECT 1 FROM dissolved_team_personal_workspaces p WHERE p.workspace_id=w.id)
        ${teamId ? 'AND t.id=?' : ''} ${workspaceId ? 'AND w.id=?' : ''}
      ORDER BY t.id,w.id`,
     [
       userId,
-      userId,
-      userId,
-      userId,
-      userId,
+      ...competitionManagerParams(userId),
+      ...competitionManagerParams(userId),
       userId,
       ...(teamId ? [teamId] : []),
       ...(workspaceId ? [workspaceId] : []),
@@ -280,8 +281,8 @@ export function upcomingTeacherDeadlines(entries: Deadline[], now: number) {
 async function managedNotices(userId: string) {
   const rows = await query(
     `SELECT n.notice_id,n.title,n.due_at,c.name FROM competition_notices n INNER JOIN competitions c
-     ON c.id=n.competition_id WHERE ${managedCompetition('c')} ORDER BY n.created_at DESC,n.notice_id`,
-    [userId, userId],
+     ON c.id=n.competition_id WHERE ${managesCompetition('c')} ORDER BY n.created_at DESC,n.notice_id`,
+    competitionManagerParams(userId),
   );
   return rows.map((row) => ({
     id: String(row.notice_id),
@@ -506,9 +507,9 @@ async function answerTeacher(userId: string, request: Request) {
   if (templates) {
     const rows = await query(
       `SELECT t.name,c.name AS competition_name FROM competition_notice_templates t
-       INNER JOIN competitions c ON c.id=t.competition_id WHERE ${managedCompetition('c')}
+       INNER JOIN competitions c ON c.id=t.competition_id WHERE ${managesCompetition('c')}
        ORDER BY t.created_at DESC,t.id`,
-      [userId, userId],
+      competitionManagerParams(userId),
     );
     const legacy = await listNoticeTemplates(undefined, userId);
     paragraphs.push(
@@ -539,7 +540,10 @@ export async function handleTeacherWorkspaceRequest(
     return json(await answerTeacher(userId, request));
   }
   if (request.method !== 'GET') throw new TeacherAuthError('请求方法不支持', 405);
-  if (parts.length === 2) return json({ teams: await listTeams(userId) });
+  if (parts.length === 2) {
+    await syncAdvisedCompetitions(userId);
+    return json({ teams: await listTeams(userId) });
+  }
   if (collection !== 'workspaces') throw new TeacherAuthError('接口不存在', 404);
 
   const id = z.uuid().parse(teamId);

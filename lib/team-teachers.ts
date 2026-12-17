@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { decodeStored, unseal } from './crypto.ts';
 import { isSiteAdministrator } from './installation.ts';
 import { query } from './store.ts';
+import { detachAdvisedCompetitions } from './advised-competitions.ts';
 import { TeacherAuthError } from './teacher-auth.ts';
 
 export const isoDate = (value: unknown) =>
@@ -56,10 +57,16 @@ export async function addTeamTeacher(teamId: string, actorId: string, body: unkn
   if (!teacher) throw new TeacherAuthError('教师 UUID 对应的账号不存在', 404);
   if (teacher.teacher_status !== 'verified' && !(await isSiteAdministrator(teacherUuid)))
     throw new TeacherAuthError('该账号未通过教师认证，不能添加为指导教师', 400);
+  const [existing] = await query(
+    'SELECT teacher_user_id FROM team_teachers WHERE team_id=? AND teacher_user_id=?',
+    [teamId, teacherUuid],
+  );
+  if (existing) return { teachers: await teamTeachers(teamId) };
   await query(
     `${process.env.DATABASE_URL ? 'INSERT IGNORE' : 'INSERT OR IGNORE'} INTO team_teachers (team_id,teacher_user_id,added_by,added_at) VALUES (?,?,?,?)`,
     [teamId, teacherUuid, actorId, Date.now()],
   );
+  await detachAdvisedCompetitions(teamId);
   return { teachers: await teamTeachers(teamId) };
 }
 

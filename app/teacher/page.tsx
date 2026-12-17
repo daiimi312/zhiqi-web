@@ -546,7 +546,7 @@ export default function TeacherConsolePage() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: editCompName.trim(),
+          ...(selectedCompetition?.automatic ? {} : { name: editCompName.trim() }),
           description: editCompDesc.trim(),
         }),
       });
@@ -563,10 +563,10 @@ export default function TeacherConsolePage() {
   }
 
   async function handleDeleteCompetition(comp: CompetitionSummary) {
-    if (
-      typeof window !== 'undefined' &&
-      !window.confirm(`确定删除比赛「${comp.name}」吗？此操作不可撤销。`)
-    ) {
+    const confirmation = comp.automatic
+      ? `确定删除同步比赛「${comp.name}」吗？相同标题和指导范围不会再次自动创建。`
+      : `确定删除比赛「${comp.name}」吗？此操作不可撤销。`;
+    if (typeof window !== 'undefined' && !window.confirm(confirmation)) {
       return;
     }
     setBusy('正在删除比赛…');
@@ -1058,7 +1058,7 @@ export default function TeacherConsolePage() {
                         {joined.length ? joined.map((c) => c.name).join('、') : '暂未入赛'}
                         {joined.length === 0 ? (
                           <p className="subtle-note">
-                            请先创建比赛并生成队伍入赛码，由队长在「队伍」中输入入赛码。
+                            共享事项同步后会在这里显示比赛。也可创建普通比赛并生成队伍入赛码，由队长在「队伍」中输入。
                           </p>
                         ) : (
                           manageable.length < joined.length && (
@@ -1077,6 +1077,11 @@ export default function TeacherConsolePage() {
                             onClick={() => openCompetitionManagement(entry.id)}
                           >
                             管理比赛{manageable.length > 1 ? ` · ${entry.name}` : ''}
+                            {manageable.filter((other) => other.name === entry.name).length > 1 &&
+                              (competitions.find((competition) => competition.id === entry.id)
+                                ?.automatic
+                                ? '（共享事项）'
+                                : '（普通比赛）')}
                           </button>
                         ))}
                         {joined.length === 0 && (
@@ -1956,7 +1961,9 @@ export default function TeacherConsolePage() {
                                   比赛设置与协管教师 · {selectedCompetition.name}
                                 </h3>
                                 <p className="subtle-note">
-                                  赛事负责人可修改比赛信息、移除协管教师或删除比赛。
+                                  {selectedCompetition.automatic
+                                    ? '比赛名称来自共享事项，参赛队伍和协管教师随指导关系同步。'
+                                    : '赛事负责人可修改比赛信息、移除协管教师或删除比赛。'}
                                 </p>
                               </div>
                               <div className="teacher-template-actions">
@@ -1995,13 +2002,15 @@ export default function TeacherConsolePage() {
                                 className="teacher-create-comp-form"
                                 onSubmit={handleUpdateCompetition}
                               >
-                                <input
-                                  value={editCompName}
-                                  onChange={(e) => setEditCompName(e.target.value)}
-                                  maxLength={120}
-                                  placeholder="比赛名称"
-                                  disabled={!!busy}
-                                />
+                                {!selectedCompetition.automatic && (
+                                  <input
+                                    value={editCompName}
+                                    onChange={(e) => setEditCompName(e.target.value)}
+                                    maxLength={120}
+                                    placeholder="比赛名称"
+                                    disabled={!!busy}
+                                  />
+                                )}
                                 <input
                                   value={editCompDesc}
                                   onChange={(e) => setEditCompDesc(e.target.value)}
@@ -2031,29 +2040,33 @@ export default function TeacherConsolePage() {
                             <div className="teacher-roster-inline" style={{ marginTop: 12 }}>
                               {teachers.length === 0 ? (
                                 <span className="subtle-note">
-                                  当前仅赛事负责人本人管理，可签发协管教师码邀请其他指导教师。
+                                  {selectedCompetition.automatic
+                                    ? '当前没有其他指导教师协管。'
+                                    : '当前仅赛事负责人本人管理，可签发协管教师码邀请其他指导教师。'}
                                 </span>
                               ) : (
                                 teachers.map((t) => (
                                   <span key={t.userId} className="pill-soft">
                                     {t.username || t.userId.slice(0, 8)}（
                                     {t.role === 'owner' ? '负责人' : '协管教师'}）
-                                    {selectedCompetition.role === 'owner' && t.role !== 'owner' && (
-                                      <button
-                                        type="button"
-                                        className="icon-button"
-                                        style={{
-                                          marginLeft: 4,
-                                          width: 18,
-                                          height: 18,
-                                        }}
-                                        aria-label="移除协管教师"
-                                        disabled={!!busy}
-                                        onClick={() => void handleRemoveCollaborator(t.userId)}
-                                      >
-                                        <X size={12} />
-                                      </button>
-                                    )}
+                                    {!selectedCompetition.automatic &&
+                                      selectedCompetition.role === 'owner' &&
+                                      t.role !== 'owner' && (
+                                        <button
+                                          type="button"
+                                          className="icon-button"
+                                          style={{
+                                            marginLeft: 4,
+                                            width: 18,
+                                            height: 18,
+                                          }}
+                                          aria-label="移除协管教师"
+                                          disabled={!!busy}
+                                          onClick={() => void handleRemoveCollaborator(t.userId)}
+                                        >
+                                          <X size={12} />
+                                        </button>
+                                      )}
                                   </span>
                                 ))
                               )}
@@ -2061,7 +2074,7 @@ export default function TeacherConsolePage() {
                           </section>
                         )}
 
-                        {selectedCompetition && (
+                        {selectedCompetition && !selectedCompetition.automatic && (
                           <section className="teacher-card">
                             <div className="teacher-card-head">
                               <div>

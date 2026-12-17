@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { Field, Task, Workspace } from './types.ts';
 import { dataDir, digest, contactHash, seal, unseal, decodeStored } from './crypto.ts';
+import { competitionManagerParams, managesCompetition } from './advised-competitions.ts';
 import {
   canUseWorkspaceOwnerOperations,
   currentOwnerId,
@@ -1239,8 +1240,8 @@ async function teacherCanReviewWorkspace(workspaceId: string, teacherId: string)
   if (scope) {
     if (!Number(scope.active) || !scope.notice_id || !scope.competition_id) return false;
     const [allowed] = await query(
-      'SELECT id FROM competitions c WHERE id=? AND (owner_id=? OR EXISTS (SELECT 1 FROM competition_collaborators cc WHERE cc.competition_id=c.id AND cc.user_id=?))',
-      [String(scope.competition_id), teacherId, teacherId],
+      `SELECT id FROM competitions c WHERE id=? AND ${managesCompetition('c')}`,
+      [String(scope.competition_id), ...competitionManagerParams(teacherId)],
     );
     return Boolean(allowed);
   }

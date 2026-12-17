@@ -169,6 +169,7 @@ export type CompetitionSummary = {
   name: string;
   description: string;
   role: 'owner' | 'collaborator';
+  automatic?: boolean;
   teamCount: number;
   noticeCount: number;
   pendingReviewCount: number;
