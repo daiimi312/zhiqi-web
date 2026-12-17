@@ -11,7 +11,7 @@ process.env.DATA_DIR = data;
 process.env.DATA_ENCRYPTION_KEY = randomBytes(32).toString('hex');
 delete process.env.DATABASE_URL;
 const { query, closeStore, withOwner, saveWorkspace } = await import('../lib/store.ts');
-const { contactHash, seal, unseal } = await import('../lib/crypto.ts');
+const { contactHash, seal, teacherRealNameHash, unseal } = await import('../lib/crypto.ts');
 const { handleAuth, applyForTeacher, AuthError, currentUser, hashPassword } =
   await import('../lib/auth.ts');
 const {
@@ -35,11 +35,11 @@ after(async () => {
 });
 
 const password = 'teacher-test';
-async function account(username: string, email: string) {
+async function account(username: string, email: string, secret = password) {
   const id = randomUUID();
   await query(
     'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password) VALUES (?,?,?,?,?,?)',
-    [id, username, contactHash(email), seal(email), 1, await hashPassword(password)],
+    [id, username, contactHash(email), seal(email), 1, await hashPassword(secret)],
   );
   return id;
 }
@@ -202,11 +202,13 @@ test('teacher application lifecycle, email ownership, review and separate mobile
   );
   assert.ok(user?.contactVerified);
   const teacher = user!.id;
-  const [stored] = await query('SELECT profile FROM teacher_applications WHERE user_id=?', [
-    teacher,
-  ]);
+  const [stored] = await query(
+    'SELECT profile,real_name_hash FROM teacher_applications WHERE user_id=?',
+    [teacher],
+  );
   assert.match(String(stored.profile), /^v1\./);
   assert.equal(String(stored.profile).includes(fields.employeeNo), false);
+  assert.equal(stored.real_name_hash, teacherRealNameHash(fields.realName));
   assert.deepEqual(await teacherStatusFor(teacher), {
     teacherStatus: 'pending',
     teacherReviewDeadline: view.reviewDeadline,
@@ -223,8 +225,8 @@ test('teacher application lifecycle, email ownership, review and separate mobile
     }),
     denied(409),
   );
-  for (const identifier of ['educator_1', 'TEACHER@school.ac.uk'])
-    assert.equal((await auth('login', { identifier, password })).status, 200);
+  for (const identifier of ['educator_1', 'TEACHER@school.ac.uk', fields.realName])
+    assert.equal((await auth('login', { identifier, password, role: 'teacher' })).status, 200);
 
   assert.equal((await competition(student, ['competitions', 'mine']))?.status, 200);
   assert.equal(
@@ -367,7 +369,15 @@ test('teacher application lifecycle, email ownership, review and separate mobile
   assert.equal(rejected.applications[0].reviewedBy, administrator);
   assert.equal('password' in rejected.applications[0], false);
   const resubmit = await codeFor('teacher-third@school.edu');
-  await applyForTeacher(request(['teacher', 'apply'], 'POST', { ...fields, ...resubmit }), teacher);
+  const updatedName = '修改后的示例姓名';
+  await applyForTeacher(
+    request(['teacher', 'apply'], 'POST', { ...fields, ...resubmit, realName: updatedName }),
+    teacher,
+  );
+  const [updated] = await query('SELECT real_name_hash FROM teacher_applications WHERE user_id=?', [
+    teacher,
+  ]);
+  assert.equal(updated.real_name_hash, teacherRealNameHash(updatedName));
   assert.equal((await teacherStatusFor(teacher)).teacherRejectReason, null);
   const reviews = await Promise.allSettled([
     admin(administrator, reviewParts, 'POST', { decision: 'approve' }),
@@ -391,6 +401,85 @@ test('teacher application lifecycle, email ownership, review and separate mobile
   ]);
   await expirePendingTeachers(pendingStudentDeadline, student);
   assert.equal((await teacherStatusFor(student)).teacherStatus, 'expired');
+});
+
+test('teacher name login migrates legacy profiles and accepts only one password match', async () => {
+  const name = '  示例\t Ada   Teacher  ';
+  const first = await account('legacy_real_name_one', 'legacy-name-1@example.org');
+  const otherPassword = 'different-password';
+  const second = await account('legacy_real_name_two', 'legacy-name-2@example.org', otherPassword);
+  const corrupt = await account('legacy_real_name_corrupt', 'legacy-name-3@example.org');
+  const empty = await account('legacy_real_name_empty', 'legacy-name-4@example.org');
+  const student = await account('legacy_name_student', 'legacy-name-5@example.org');
+  await query('INSERT INTO user_profiles (owner_id,body) VALUES (?,?)', [
+    student,
+    seal(JSON.stringify({ realName: '仅学生档案' })),
+  ]);
+  for (const [id, state, profile] of [
+    [first, 'pending', seal(JSON.stringify({ realName: name }))],
+    [second, 'rejected', seal(JSON.stringify({ realName: '示例 ada teacher' }))],
+    [corrupt, 'verified', 'invalid-profile'],
+    [empty, 'verified', null],
+  ]) {
+    await query(
+      'INSERT INTO teacher_applications (user_id,teacher_status,profile,review_deadline) VALUES (?,?,?,?)',
+      [id, state, profile, Date.now() + 60_000],
+    );
+  }
+  await query('DROP INDEX teacher_real_name');
+  await query('ALTER TABLE teacher_applications DROP COLUMN real_name_hash');
+  await closeStore();
+  const migrated = () =>
+    query(
+      'SELECT real_name_hash FROM teacher_applications WHERE user_id IN (?,?) ORDER BY user_id',
+      [first, second],
+    );
+  const expected = Array.from({ length: 2 }, () => ({
+    real_name_hash: contactHash('teacher-real-name:示例 ada teacher'),
+  }));
+  assert.deepEqual(
+    (await migrated()).map((row) => ({ ...row })),
+    expected,
+  );
+  await closeStore();
+  assert.deepEqual(
+    (await migrated()).map((row) => ({ ...row })),
+    expected,
+  );
+  for (const row of await query(
+    'SELECT real_name_hash FROM teacher_applications WHERE user_id IN (?,?)',
+    [corrupt, empty],
+  ))
+    assert.equal(row.real_name_hash, null);
+  const [index] = await query('PRAGMA index_info(teacher_real_name)');
+  assert.equal(index.name, 'real_name_hash');
+
+  const login = (identifier: string, secret: string, role = 'teacher') =>
+    auth('login', { identifier, password: secret, role });
+  const failure = denied(401, /^账号或密码不正确$/);
+  await assert.rejects(login('示例 Ada Teacher', password, 'student'), failure);
+  await assert.rejects(login('仅学生档案', password), failure);
+  for (const [secret, username] of [
+    [password, 'legacy_real_name_one'],
+    [otherPassword, 'legacy_real_name_two'],
+  ]) {
+    const result = await login('  示例 ADA\u3000 Teacher ', secret);
+    assert.equal((await result.json()).username, username);
+    assert.match(result.headers.get('set-cookie') || '', /zhiqi_session=/);
+  }
+  assert.equal((await teacherStatusFor(second)).teacherStatus, 'rejected');
+  await query('UPDATE teacher_applications SET review_deadline=? WHERE user_id=?', [
+    Date.now(),
+    first,
+  ]);
+  assert.equal((await login(name, password)).status, 200);
+  assert.equal((await teacherStatusFor(first)).teacherStatus, 'expired');
+  await query('UPDATE users SET password=? WHERE id=?', [await hashPassword(password), second]);
+  await assert.rejects(login(name, password), failure);
+
+  for (let attempt = 0; attempt < 10; attempt += 1)
+    await assert.rejects(login(attempt % 2 ? '没有\t此人' : ' 没有   此人 ', password), failure);
+  await assert.rejects(login('没有 此人', password), denied(429));
 });
 
 async function transactionWithAlias(email: string, userId: string) {

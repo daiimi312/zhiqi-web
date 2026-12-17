@@ -4,7 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 import path from 'node:path';
-import { dataDir, seal, decodeStored } from './crypto.ts';
+import {
+  dataDir,
+  seal,
+  decodeStored,
+  normalizeTeacherRealName,
+  teacherRealNameHash,
+} from './crypto.ts';
 import { StoredDataError } from './api-errors.ts';
 import type { Workspace, Chunk, PersonalProfile } from './types.ts';
 export { dataDir };
@@ -14,7 +20,7 @@ const globals = globalThis as unknown as {
   zhiqiLocal?: DatabaseSync;
   zhiqiReady?: { version: number; promise: Promise<void> };
 };
-const schemaVersion = 6;
+const schemaVersion = 7;
 // 为当前异步事务保存专用 MySQL 连接，不与并发请求共用事务状态。
 const connection = new AsyncLocalStorage<PoolConnection>();
 // 为当前异步请求保存已登录用户 ID，后续资料查询都从这里取归属。
@@ -96,7 +102,7 @@ async function init() {
   // 集中声明账号、会话、验证码、限流、事项、索引和个人条件七张表。
   const statements = [
     'CREATE TABLE IF NOT EXISTS users (id VARCHAR(36) PRIMARY KEY, username VARCHAR(40) NOT NULL UNIQUE, contact_hash VARCHAR(64) NOT NULL UNIQUE, contact TEXT NOT NULL, contact_verified INTEGER NOT NULL DEFAULT 0, password TEXT NOT NULL, created_at BIGINT)',
-    `CREATE TABLE IF NOT EXISTS teacher_applications (user_id VARCHAR(36) PRIMARY KEY, teacher_status VARCHAR(16) NOT NULL, school_email_hash VARCHAR(64) UNIQUE, profile LONGTEXT, submitted_at BIGINT, review_deadline BIGINT, reviewed_at BIGINT, reviewed_by VARCHAR(36), reject_reason LONGTEXT${useMysql() ? ', INDEX teacher_expiry (teacher_status,review_deadline), INDEX teacher_review_queue (submitted_at,user_id)' : ''})`,
+    `CREATE TABLE IF NOT EXISTS teacher_applications (user_id VARCHAR(36) PRIMARY KEY, teacher_status VARCHAR(16) NOT NULL, school_email_hash VARCHAR(64) UNIQUE, real_name_hash VARCHAR(64), profile LONGTEXT, submitted_at BIGINT, review_deadline BIGINT, reviewed_at BIGINT, reviewed_by VARCHAR(36), reject_reason LONGTEXT${useMysql() ? ', INDEX teacher_expiry (teacher_status,review_deadline), INDEX teacher_review_queue (submitted_at,user_id), INDEX teacher_real_name (real_name_hash)' : ''})`,
     'CREATE TABLE IF NOT EXISTS account_email_locks (contact_hash VARCHAR(64) PRIMARY KEY)',
     'CREATE TABLE IF NOT EXISTS schema_migrations (id VARCHAR(64) PRIMARY KEY)',
     `CREATE TABLE IF NOT EXISTS sessions (token VARCHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, expires BIGINT NOT NULL${useMysql() ? ', INDEX session_user (user_id), INDEX session_expiry (expires)' : ''})`,
@@ -208,6 +214,56 @@ async function init() {
       SELECT u.id,'verified' FROM users u WHERE EXISTS (SELECT 1 FROM competitions c WHERE c.owner_id=u.id)
       OR EXISTS (SELECT 1 FROM competition_collaborators cc WHERE cc.user_id=u.id)`);
     await raw(`${insert} INTO schema_migrations (id) VALUES (?)`, [teacherMigration]);
+  }
+  await migrateTeacherRealNames();
+}
+
+async function migrateTeacherRealNames() {
+  const columns = await raw(
+    useMysql()
+      ? "SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='teacher_applications'"
+      : 'PRAGMA table_info(teacher_applications)',
+  );
+  if (!columns.some((column) => column.name === 'real_name_hash')) {
+    try {
+      await raw('ALTER TABLE teacher_applications ADD COLUMN real_name_hash VARCHAR(64)');
+    } catch (error) {
+      if (!/duplicate column/i.test(String(error))) throw error;
+    }
+  }
+  if (useMysql()) {
+    const [index] = await raw(
+      "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='teacher_applications' AND INDEX_NAME='teacher_real_name'",
+    );
+    if (!index) {
+      try {
+        await raw('CREATE INDEX teacher_real_name ON teacher_applications (real_name_hash)');
+      } catch (error) {
+        if (!/duplicate key name/i.test(String(error))) throw error;
+      }
+    }
+  } else {
+    await raw(
+      'CREATE INDEX IF NOT EXISTS teacher_real_name ON teacher_applications (real_name_hash)',
+    );
+  }
+
+  const applications = await raw(
+    "SELECT user_id,profile FROM teacher_applications WHERE real_name_hash IS NULL AND profile IS NOT NULL AND profile<>''",
+  );
+  for (const row of applications) {
+    let name: unknown;
+    try {
+      name = decodeStored<{ realName?: unknown } | null>(row.profile)?.realName;
+    } catch (error) {
+      if (!(error instanceof StoredDataError)) throw error;
+      continue;
+    }
+    if (typeof name !== 'string' || !normalizeTeacherRealName(name)) continue;
+    await raw(
+      'UPDATE teacher_applications SET real_name_hash=? WHERE user_id=? AND real_name_hash IS NULL AND profile=?',
+      [teacherRealNameHash(name), String(row.user_id), String(row.profile)],
+    );
   }
 }
 /**

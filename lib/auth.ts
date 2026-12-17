@@ -20,7 +20,13 @@ import { modelSchema, verifyModel } from './model-settings.ts';
 // 统一使用项目的参数化查询和事务接口访问数据库。
 import { query, transaction } from './store.ts';
 // 联系方式使用摘要查询、密文保存，会话令牌只保存摘要。
-import { contactHash, digest, seal } from './crypto.ts';
+import {
+  contactHash,
+  digest,
+  normalizeTeacherRealName,
+  seal,
+  teacherRealNameHash,
+} from './crypto.ts';
 import {
   expirePendingTeachers,
   lockAccountEmail,
@@ -215,15 +221,16 @@ export const loginSchema = z.object({
   password: z.string().min(PASSWORD_MIN_LENGTH).max(EXISTING_PASSWORD_MAX_LENGTH),
 });
 
-export function limitPasswordAttempts(identifier: string) {
-  return rateLimit(`login:${identifier.toLowerCase()}`, 10, 300000);
+export function limitPasswordAttempts(identifier: string, teacherEntry = false) {
+  const identity = teacherEntry ? normalizeTeacherRealName(identifier) : identifier.toLowerCase();
+  return rateLimit(`login:${identity}`, 10, 300000);
 }
 
 // 登录调用方在事务内验证密码并签发会话，避免与改密交错。
-export async function verifyLoginCredentials({
-  identifier,
-  password,
-}: z.infer<typeof loginSchema>) {
+export async function verifyLoginCredentials(
+  { identifier, password }: z.infer<typeof loginSchema>,
+  teacherEntry = false,
+) {
   const identity = identifier.toLowerCase();
   const emailHash = contactHash(z.email().safeParse(identity).success ? identity : '');
   const lock = process.env.DATABASE_URL ? ' FOR UPDATE' : '';
@@ -233,9 +240,21 @@ export async function verifyLoginCredentials({
       ORDER BY CASE WHEN u.username=? OR u.contact_hash=? THEN 0 ELSE 1 END,u.id LIMIT 1${lock}`,
     [identity, emailHash, emailHash, identity, emailHash],
   );
-  const valid = await verifyPassword(password, user ? String(user.password) : dummyHash);
-  if (!user || !valid) throw new AuthError('账号或密码不正确');
-  return { id: String(user.id), username: String(user.username) };
+  let candidates = user ? [user] : [];
+  if (!user && teacherEntry) {
+    candidates = await query(
+      `SELECT u.id,u.username,u.password FROM teacher_applications a INNER JOIN users u ON u.id=a.user_id
+       WHERE a.real_name_hash=? AND a.teacher_status IN ('pending','verified','rejected','expired') ORDER BY u.id${lock}`,
+      [teacherRealNameHash(identifier)],
+    );
+  }
+  if (!candidates.length) await verifyPassword(password, dummyHash);
+  const matches = [];
+  for (const candidate of candidates) {
+    if (await verifyPassword(password, String(candidate.password))) matches.push(candidate);
+  }
+  if (matches.length !== 1) throw new AuthError('账号或密码不正确');
+  return { id: String(matches[0].id), username: String(matches[0].username) };
 }
 
 // 公开状态只返回是否填写了发信配置，服务商、账号和授权信息不进入响应。
@@ -392,10 +411,11 @@ export async function handleAuth(request: Request, action: string) {
     );
   }
   if (action === 'login') {
-    const credentials = loginSchema.parse(body);
-    await limitPasswordAttempts(credentials.identifier);
+    const credentials = loginSchema.extend({ role: z.unknown().optional() }).parse(body);
+    const teacherEntry = credentials.role === 'teacher';
+    await limitPasswordAttempts(credentials.identifier, teacherEntry);
     const result = await transaction(async () => {
-      const user = await verifyLoginCredentials(credentials);
+      const user = await verifyLoginCredentials(credentials, teacherEntry);
       await expirePendingTeachers(Date.now(), user.id);
       await revokeAdminBrowserSession(request);
       return {

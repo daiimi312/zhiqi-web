@@ -523,6 +523,7 @@ export default function TeacherConsolePage() {
       await loadInitial();
       if (data.competition?.id) {
         setSelectedCompetitionId(data.competition.id);
+        setActiveNav('competitions');
       }
       setNoticeMsg(
         `已创建比赛「${data.competition?.name || ''}」，现在可签发队伍入赛码或直接发布比赛通知。`,
@@ -625,7 +626,9 @@ export default function TeacherConsolePage() {
       setCollabJoinCode('');
       await loadInitial();
       if (data.competition?.id) setSelectedCompetitionId(data.competition.id);
-      setNoticeMsg(`已作为协管教师加入比赛「${data.competition?.name || ''}」。`);
+      setNoticeMsg(
+        `已作为协管教师加入比赛「${data.competition?.name || ''}」，现在可签发队伍入赛码或发布比赛通知。`,
+      );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加入协作比赛失败');
     } finally {
@@ -981,6 +984,12 @@ export default function TeacherConsolePage() {
   const userInitial = (username || '师').slice(0, 1).toUpperCase();
   const isPendingTeacher = teacherStatus === 'pending';
 
+  function openCompetitionManagement(competitionId?: string) {
+    if (competitionId) setSelectedCompetitionId(competitionId);
+    setActiveNav('competitions');
+    document.querySelector('.teacher-scroll-body')?.scrollTo({ top: 0 });
+  }
+
   function renderAdvisedTeamsCard() {
     return (
       <section className="teacher-card teacher-advised-card">
@@ -1034,10 +1043,10 @@ export default function TeacherConsolePage() {
                   const tName = team.teamName || team.name || '未命名队伍';
                   const leaderDisplay =
                     team.leader?.realName || team.leader?.username || team.leaderName || '—';
-                  const compNames =
-                    Array.isArray(team.competitions) && team.competitions.length > 0
-                      ? team.competitions.map((c) => c.name).join('、')
-                      : '暂未关联比赛';
+                  const joined = team.competitions || [];
+                  const manageable = joined.filter((entry) =>
+                    competitions.some((competition) => competition.id === entry.id),
+                  );
                   return (
                     <tr key={tid || tName}>
                       <td>
@@ -1045,8 +1054,40 @@ export default function TeacherConsolePage() {
                       </td>
                       <td>{leaderDisplay}</td>
                       <td>{team.memberCount ?? 0} 人</td>
-                      <td>{compNames}</td>
                       <td>
+                        {joined.length ? joined.map((c) => c.name).join('、') : '暂未入赛'}
+                        {joined.length === 0 ? (
+                          <p className="subtle-note">
+                            请先创建比赛并生成队伍入赛码，由队长在「队伍」中输入入赛码。
+                          </p>
+                        ) : (
+                          manageable.length < joined.length && (
+                            <p className="subtle-note">
+                              指导教师可以指导队伍。管理相应比赛需要比赛负责人或协管权限，可向负责人索取协管教师码。
+                            </p>
+                          )
+                        )}
+                      </td>
+                      <td>
+                        {manageable.map((entry) => (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            className="button secondary small"
+                            onClick={() => openCompetitionManagement(entry.id)}
+                          >
+                            管理比赛{manageable.length > 1 ? ` · ${entry.name}` : ''}
+                          </button>
+                        ))}
+                        {joined.length === 0 && (
+                          <button
+                            type="button"
+                            className="button secondary small"
+                            onClick={() => openCompetitionManagement()}
+                          >
+                            前往新建比赛
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="button secondary small"
@@ -1327,7 +1368,8 @@ export default function TeacherConsolePage() {
                 initialCompetitionId={selectedCompetitionId}
                 revision={sharedRevision}
               />
-            ) : activeNav === 'assistant' ? null : competitions.length === 0 ? (
+            ) : activeNav === 'assistant' ? null : competitions.length === 0 &&
+              activeNav !== 'competitions' ? (
               <div className="teacher-section-stack">
                 {renderAdvisedTeamsCard()}
                 <section className="teacher-card teacher-onboarding">
@@ -1362,72 +1404,13 @@ export default function TeacherConsolePage() {
                     </article>
                   </div>
 
-                  <div className="teacher-onboarding-forms">
-                    <form className="teacher-subcard" onSubmit={handleCreateCompetition}>
-                      <h3>
-                        <Trophy size={16} />
-                        创建第一场比赛
-                      </h3>
-                      <label className="teacher-field">
-                        <span>比赛名称</span>
-                        <input
-                          placeholder="例如：第九届传智杯全国大学生 IT 技能大赛"
-                          value={newCompName}
-                          onChange={(e) => setNewCompName(e.target.value)}
-                          maxLength={120}
-                          disabled={!!busy}
-                          required
-                        />
-                      </label>
-                      <label className="teacher-field">
-                        <span>赛事说明（可选）</span>
-                        <textarea
-                          rows={2}
-                          placeholder="赛道范围、指导单位或参赛须知简介…"
-                          value={newCompDesc}
-                          onChange={(e) => setNewCompDesc(e.target.value)}
-                          maxLength={2000}
-                          disabled={!!busy}
-                        />
-                      </label>
-                      <button
-                        type="submit"
-                        className="button primary"
-                        disabled={!!busy || !newCompName.trim()}
-                      >
-                        <Plus size={15} />
-                        立即创建比赛
-                      </button>
-                    </form>
-
-                    <form className="teacher-subcard" onSubmit={handleJoinAsCollaborator}>
-                      <h3>
-                        <KeyRound size={16} />
-                        已有协管教师邀请码？
-                      </h3>
-                      <p className="subtle-note">
-                        若赛事负责人已创建比赛并向你发送了协管教师码，粘贴下方即可同步查看看板与审核批注。
-                      </p>
-                      <label className="teacher-field">
-                        <span>协管教师邀请码</span>
-                        <input
-                          placeholder="粘贴 24 位以上协管教师码"
-                          value={collabJoinCode}
-                          onChange={(e) => setCollabJoinCode(e.target.value)}
-                          disabled={!!busy}
-                          required
-                        />
-                      </label>
-                      <button
-                        type="submit"
-                        className="button secondary"
-                        disabled={!!busy || collabJoinCode.trim().length < 24}
-                      >
-                        <ArrowRight size={15} />
-                        加入协作比赛
-                      </button>
-                    </form>
-                  </div>
+                  <button
+                    type="button"
+                    className="button primary"
+                    onClick={() => openCompetitionManagement()}
+                  >
+                    打开比赛与队伍管理
+                  </button>
                 </section>
               </div>
             ) : (
@@ -1898,6 +1881,11 @@ export default function TeacherConsolePage() {
                           </h3>
                         </div>
                         <div className="teacher-comp-list">
+                          {competitions.length === 0 && (
+                            <p className="subtle-note">
+                              暂无管理的比赛。可在下方创建比赛，或凭协管教师码加入。
+                            </p>
+                          )}
                           {competitions.map((comp) => (
                             <button
                               key={comp.id}
@@ -1931,6 +1919,8 @@ export default function TeacherConsolePage() {
                         >
                           <h4>新建比赛</h4>
                           <input
+                            aria-label="比赛名称"
+                            required
                             placeholder="比赛名称，如：第十届传智杯校内选拔赛"
                             value={newCompName}
                             onChange={(e) => setNewCompName(e.target.value)}
@@ -1938,6 +1928,7 @@ export default function TeacherConsolePage() {
                             disabled={!!busy}
                           />
                           <input
+                            aria-label="赛事简介（可选）"
                             placeholder="赛事简介（可选）"
                             value={newCompDesc}
                             onChange={(e) => setNewCompDesc(e.target.value)}
@@ -2170,10 +2161,11 @@ export default function TeacherConsolePage() {
 
                         <section className="teacher-card">
                           <div className="teacher-card-head">
-                            <h3>加入他人协作比赛</h3>
+                            <h3>凭协管教师码加入比赛</h3>
                           </div>
                           <form className="inline-create-form" onSubmit={handleJoinAsCollaborator}>
                             <input
+                              aria-label="协管教师邀请码"
                               placeholder="粘贴其他教师发来的协管教师邀请码"
                               value={collabJoinCode}
                               onChange={(e) => setCollabJoinCode(e.target.value)}
@@ -2191,60 +2183,61 @@ export default function TeacherConsolePage() {
                       </div>
                     </div>
 
-                    {/* 本比赛参赛队伍名册 */}
-                    <section className="teacher-card">
-                      <div className="teacher-card-head">
-                        <h3>
-                          <Users size={17} />
-                          已加入本比赛的参赛队伍（{teams.length}）
-                        </h3>
-                      </div>
-                      {teams.length === 0 ? (
-                        <p className="subtle-note">
-                          暂无队伍加入，请先在上方生成「队伍入赛码」发给参赛队伍队长。
-                        </p>
-                      ) : (
-                        <div className="teacher-table-wrap">
-                          <table className="teacher-table">
-                            <thead>
-                              <tr>
-                                <th>队伍名称</th>
-                                <th>队长（实名 · 学号）</th>
-                                <th>队员人数</th>
-                                <th>成员名单（白名单）</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {teams.map((team) => (
-                                <tr key={team.teamId}>
-                                  <td>
-                                    <strong>{team.teamName}</strong>
-                                  </td>
-                                  <td>
-                                    {team.leaderName || '—'}
-                                    {team.leaderStudentNumber
-                                      ? `（${team.leaderStudentNumber}）`
-                                      : ''}
-                                  </td>
-                                  <td>{team.members.length} 人</td>
-                                  <td>
-                                    <div className="teacher-roster-inline">
-                                      {team.members.map((m) => (
-                                        <span key={m.memberId} className="pill-soft">
-                                          {m.realName}
-                                          {m.studentNumber ? ` · ${m.studentNumber}` : ''}
-                                          {m.role === 'leader' ? '（队长）' : ''}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                    {selectedCompetition && (
+                      <section className="teacher-card">
+                        <div className="teacher-card-head">
+                          <h3>
+                            <Users size={17} />
+                            已加入本比赛的参赛队伍（{teams.length}）
+                          </h3>
                         </div>
-                      )}
-                    </section>
+                        {teams.length === 0 ? (
+                          <p className="subtle-note">
+                            暂无队伍加入，请先在上方生成「队伍入赛码」发给参赛队伍队长。
+                          </p>
+                        ) : (
+                          <div className="teacher-table-wrap">
+                            <table className="teacher-table">
+                              <thead>
+                                <tr>
+                                  <th>队伍名称</th>
+                                  <th>队长（实名 · 学号）</th>
+                                  <th>队员人数</th>
+                                  <th>成员名单（白名单）</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {teams.map((team) => (
+                                  <tr key={team.teamId}>
+                                    <td>
+                                      <strong>{team.teamName}</strong>
+                                    </td>
+                                    <td>
+                                      {team.leaderName || '—'}
+                                      {team.leaderStudentNumber
+                                        ? `（${team.leaderStudentNumber}）`
+                                        : ''}
+                                    </td>
+                                    <td>{team.members.length} 人</td>
+                                    <td>
+                                      <div className="teacher-roster-inline">
+                                        {team.members.map((m) => (
+                                          <span key={m.memberId} className="pill-soft">
+                                            {m.realName}
+                                            {m.studentNumber ? ` · ${m.studentNumber}` : ''}
+                                            {m.role === 'leader' ? '（队长）' : ''}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </section>
+                    )}
                   </div>
                 )}
 

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { contactHash, decodeStored, seal, unseal } from './crypto.ts';
+import { contactHash, decodeStored, seal, teacherRealNameHash, unseal } from './crypto.ts';
 import { isSiteAdministrator } from './installation.ts';
 import { query, transaction } from './store.ts';
 import { readJson } from './api-errors.ts';
@@ -191,15 +191,16 @@ export async function saveTeacherApplication(
   const now = Date.now();
   const deadline = teacherReviewDeadline(now);
   const encoded = seal(JSON.stringify(profile));
+  const realNameHash = teacherRealNameHash(profile.realName);
   if (current) {
     await query(
-      "UPDATE teacher_applications SET teacher_status='pending', school_email_hash=?,profile=?,submitted_at=?,review_deadline=?,reviewed_at=NULL,reviewed_by=NULL,reject_reason=NULL WHERE user_id=?",
-      [schoolEmailHash, encoded, now, deadline, userId],
+      "UPDATE teacher_applications SET teacher_status='pending', school_email_hash=?,real_name_hash=?,profile=?,submitted_at=?,review_deadline=?,reviewed_at=NULL,reviewed_by=NULL,reject_reason=NULL WHERE user_id=?",
+      [schoolEmailHash, realNameHash, encoded, now, deadline, userId],
     );
   } else {
     await query(
-      "INSERT INTO teacher_applications (user_id,teacher_status,school_email_hash,profile,submitted_at,review_deadline) VALUES (?,'pending',?,?,?,?)",
-      [userId, schoolEmailHash, encoded, now, deadline],
+      "INSERT INTO teacher_applications (user_id,teacher_status,school_email_hash,real_name_hash,profile,submitted_at,review_deadline) VALUES (?,'pending',?,?,?,?,?)",
+      [userId, schoolEmailHash, realNameHash, encoded, now, deadline],
     );
   }
   return {

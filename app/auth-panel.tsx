@@ -228,7 +228,7 @@ export default function AuthPanel({
       const result = await auth(
         mode,
         mode === 'login'
-          ? { identifier: identifier.trim(), password }
+          ? { identifier: identifier.trim(), password, ...(isTeacher ? { role: 'teacher' } : {}) }
           : {
               username: username.trim(),
               contact: contact.trim(),
@@ -372,13 +372,11 @@ export default function AuthPanel({
 
           {mode === 'login' ? (
             <label>
-              {isTeacher ? '学校邮箱' : '用户名 / 邮箱'}
+              {isTeacher ? '学校邮箱 / 用户名 / 真实姓名' : '用户名 / 邮箱'}
               <input
                 autoComplete="username"
                 placeholder={
-                  isTeacher
-                    ? '输入学校邮箱（如 name@university.edu，也可输入用户名）'
-                    : '输入用户名/邮箱'
+                  isTeacher ? '输入学校邮箱、用户名或认证时填写的真实姓名' : '输入用户名/邮箱'
                 }
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}

@@ -89,3 +89,9 @@ export const digest = (value: string) => createHash('sha256').update(value).dige
  */
 export const contactHash = (value: string) =>
   createHmac('sha256', key()).update(value).digest('hex');
+
+export const normalizeTeacherRealName = (value: string) =>
+  value.trim().replace(/\s+/gu, ' ').toLowerCase();
+
+export const teacherRealNameHash = (name: string) =>
+  contactHash(`teacher-real-name:${normalizeTeacherRealName(name)}`);
