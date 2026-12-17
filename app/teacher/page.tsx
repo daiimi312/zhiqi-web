@@ -49,8 +49,12 @@ import { formatBeijingDate } from '../v2-types';
 import TeacherPublishPanel from './teacher-publish';
 import TeacherReviewDrawer, { type ReviewDrawerTarget } from './teacher-review-drawer';
 import TeacherApplyModal from './teacher-apply-modal';
+import TeacherPassword from './teacher-password';
+import TeacherShared from './teacher-shared';
+import TeacherAssistant from './teacher-assistant';
 
-type TeacherNavKey = 'overview' | 'publish' | 'competitions' | 'reviews' | 'templates';
+type TeacherNavKey =
+  'overview' | 'publish' | 'competitions' | 'reviews' | 'templates' | 'shared' | 'assistant';
 
 const navItems: {
   key: TeacherNavKey;
@@ -75,6 +79,18 @@ const navItems: {
     label: '比赛与队伍管理',
     desc: '创建赛事、签发队伍入赛码与协管教师码、查看参赛队伍',
     icon: Trophy,
+  },
+  {
+    key: 'shared',
+    label: '队伍共享资料',
+    desc: '查看队伍共享事项、通知原文、待办与材料。',
+    icon: BookOpen,
+  },
+  {
+    key: 'assistant',
+    label: '教师 AI 助手',
+    desc: '查询授权范围内的赛事与队伍进度，或提出通用问题。',
+    icon: Sparkles,
   },
   {
     key: 'reviews',
@@ -128,6 +144,8 @@ export default function TeacherConsolePage() {
   const [context, setContext] = useState<TeacherCompetitionContext | null>(null);
   const [workspaces, setWorkspaces] = useState<P1Workspace[]>([]);
   const [applyModalOpen, setApplyModalOpen] = useState(false);
+  const [passwordOpen, setPasswordOpen] = useState(false);
+  const [sharedRevision, setSharedRevision] = useState(0);
 
   const [activeNav, setActiveNav] = useState<TeacherNavKey>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -1171,7 +1189,16 @@ export default function TeacherConsolePage() {
                 )}
               </div>
             )}
-            <div className="profile-logout-row">
+            <div className="profile-logout-row teacher-account-actions">
+              <button
+                type="button"
+                className="profile-logout-btn"
+                onClick={() => setPasswordOpen(true)}
+                disabled={!!busy}
+              >
+                <KeyRound size={14} />
+                <span>修改密码</span>
+              </button>
               <button
                 type="button"
                 className="profile-logout-btn"
@@ -1201,7 +1228,7 @@ export default function TeacherConsolePage() {
               <span>知期 · 教师工作台</span>
               <span className="sep">/</span>
               <strong>{currentNavMeta.label}</strong>
-              {selectedCompetition && (
+              {selectedCompetition && activeNav !== 'shared' && activeNav !== 'assistant' && (
                 <span className="teacher-comp-chip">
                   <Trophy size={12} />
                   {selectedCompetition.name}
@@ -1214,6 +1241,10 @@ export default function TeacherConsolePage() {
               type="button"
               className="button secondary small"
               onClick={async () => {
+                if (activeNav === 'shared') {
+                  setSharedRevision((current) => current + 1);
+                  return;
+                }
                 if ((await loadInitial()) && selectedCompetitionId) {
                   void loadCompetitionMeta(selectedCompetitionId);
                   void loadDashboardAndTeams(
@@ -1228,7 +1259,7 @@ export default function TeacherConsolePage() {
               disabled={!!busy || boardLoading}
             >
               <RefreshCw size={13} className={boardLoading ? 'spin' : ''} />
-              刷新
+              {activeNav === 'shared' ? '刷新共享资料' : '刷新'}
             </button>
           </div>
         </header>
@@ -1268,7 +1299,7 @@ export default function TeacherConsolePage() {
             <div className="teacher-privacy-strip" role="note">
               <ShieldCheck size={15} />
               <span>
-                隐私边界：仅呈现本比赛队伍聚合进度、实名/学号白名单与队伍主动提交后的材料包快照；后端严格屏蔽学生个人条件、问答记录与原始附件路径。
+                可查看授权队伍的共享资料、成员与进度，以及队伍主动提交的材料包快照。学生个人条件、资格结论、问答记录和内部文件路径均受保护。
               </span>
             </div>
 
@@ -1285,8 +1316,18 @@ export default function TeacherConsolePage() {
               </div>
             )}
 
+            <div hidden={activeNav !== 'assistant'}>
+              <TeacherAssistant />
+            </div>
+
             {/* 首次使用三步引导空态（尚无任何比赛时，非“比赛管理”页也直接引导，或直接在空态建赛/加协作） */}
-            {competitions.length === 0 ? (
+            {activeNav === 'shared' ? (
+              <TeacherShared
+                competitions={competitions}
+                initialCompetitionId={selectedCompetitionId}
+                revision={sharedRevision}
+              />
+            ) : activeNav === 'assistant' ? null : competitions.length === 0 ? (
               <div className="teacher-section-stack">
                 {renderAdvisedTeamsCard()}
                 <section className="teacher-card teacher-onboarding">
@@ -2467,6 +2508,7 @@ export default function TeacherConsolePage() {
         </main>
       </div>
 
+      {passwordOpen && <TeacherPassword onClose={() => setPasswordOpen(false)} />}
       <TeacherReviewDrawer
         target={reviewTarget}
         onClose={() => setReviewTarget(null)}

@@ -722,7 +722,7 @@ function pagination(search: URLSearchParams) {
   return { limit, cursor: search.get('cursor') };
 }
 
-async function submissionVersions(workspaceId: string) {
+export async function submissionVersions(workspaceId: string) {
   const rows = await query(
     `SELECT v.pack_id,v.state,v.version,v.created_at,
     (SELECT COUNT(*) FROM pack_annotations a WHERE a.pack_id=v.pack_id AND a.version=v.version) AS annotation_count,

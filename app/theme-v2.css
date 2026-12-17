@@ -5414,3 +5414,62 @@ html[data-platform='apple'] :is(.voice-notes > .voice-form, .voice-note-card) {
     padding: 12px;
   }
 }
+
+.teacher-account-actions,
+.teacher-workbench-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.teacher-password-dialog {
+  margin: auto;
+  width: min(460px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+
+.teacher-password-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.48);
+}
+
+.teacher-workbench-form,
+.teacher-assistant-log {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.teacher-assistant-log p {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.teacher-shared-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+}
+
+.teacher-shared-controls select {
+  width: 100%;
+  min-width: 0;
+}
+
+.teacher-shared-detail {
+  overflow-wrap: anywhere;
+}
+
+.teacher-shared-detail ul {
+  padding-inline-start: 22px;
+}
+
+.teacher-shared-detail li small {
+  display: block;
+  margin-block: 3px;
+}
+
+.teacher-shared-detail a {
+  text-decoration: underline;
+}

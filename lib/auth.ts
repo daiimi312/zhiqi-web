@@ -418,6 +418,7 @@ export async function handleAuth(request: Request, action: string) {
       .object({
         currentPassword: z.string().min(PASSWORD_MIN_LENGTH).max(EXISTING_PASSWORD_MAX_LENGTH),
         password: passwordSchema,
+        signOut: z.boolean().optional(),
       })
       .parse(body);
     // 先在事务外计算新哈希，减少数据库行锁占用时间。
@@ -436,11 +437,22 @@ export async function handleAuth(request: Request, action: string) {
       await query('UPDATE users SET password=? WHERE id=?', [hashed, user.id]);
       // 撤销该账号的全部旧会话，使其他设备退出登录。
       await revokeUserSessions(user.id);
+      if (input.signOut) return sessionCookie(request, 'zhiqi_session', '', 0);
       // 为当前请求重新创建会话，当前设备可以继续使用。
       return createUserSession(user.id, request);
     });
     // 用新 Cookie 替换当前设备的旧令牌。
-    return reply({ message: '密码已更新，其他设备已退出登录' }, cookie);
+    const response = reply(
+      {
+        message: input.signOut
+          ? '密码已更新，请使用新密码重新登录'
+          : '密码已更新，其他设备已退出登录',
+      },
+      cookie,
+    );
+    if (input.signOut && browserSessionToken(request, 'zhiqi_admin'))
+      response.headers.append('Set-Cookie', sessionCookie(request, 'zhiqi_admin', '', 0));
+    return response;
   }
   if (action === 'code') {
     // 验证码请求只接收邮箱和用途，不接受客户端指定验证码。

@@ -92,6 +92,14 @@ export default function AuthPanel({
     const params = new URLSearchParams(window.location.search);
     if (params.get('role') === 'teacher') {
       setIdentity('teacher');
+      try {
+        if (sessionStorage.getItem('zhiqi-teacher-password-changed') === '1') {
+          sessionStorage.removeItem('zhiqi-teacher-password-changed');
+          setMessage('密码已更新，请使用新密码重新登录。');
+        }
+      } catch {
+        // 登录页面在浏览器禁用存储时仍然可用。
+      }
     }
     if (params.get('mode') === 'register') {
       setMode('register');

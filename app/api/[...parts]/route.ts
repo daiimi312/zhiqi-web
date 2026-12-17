@@ -64,6 +64,7 @@ import { handleP1Request, ownedWorkspaceDto, P1Error } from '@/lib/p1';
 import { handleVoiceNotes, meetingDateWarning, VoiceNoteError } from '@/lib/voice-notes';
 import { handleCompetitionRequest } from '@/lib/competition';
 import { TeacherAuthError, teacherStatusFor } from '@/lib/teacher-auth';
+import { handleTeacherWorkspaceRequest } from '@/lib/teacher-workbench';
 import { handleAdminApi } from '@/lib/admin-api';
 import { currentAdminSession } from '@/lib/admin-session';
 import { readJson, unexpectedApiError } from '@/lib/api-errors';
@@ -175,6 +176,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       return json(await applyForTeacher(request, user.id));
     // 后续事项、文件、索引和问答均在该用户范围内读取。
     const execute = async () => {
+      const teacherResponse = await handleTeacherWorkspaceRequest(request, parts, user.id);
+      if (teacherResponse) return teacherResponse;
       const competitionResponse = await handleCompetitionRequest(request, parts, user.id);
       if (competitionResponse) return competitionResponse;
       if (resource === 'workspaces' && id && action === 'voice-notes')

@@ -265,7 +265,7 @@ export async function getMaterialsPayload(workspace: Workspace, now = new Date()
   return payload(workspace.id, items, now);
 }
 
-export async function readMaterialStatuses(workspace: Workspace, now = new Date()) {
+async function readCurrentMaterials(workspace: Workspace) {
   const stored = new Map((await listMaterials(workspace.id)).map((item) => [item.fieldId, item]));
   return workspace.fields
     .filter((field) => field.type === 'material')
@@ -273,14 +273,28 @@ export async function readMaterialStatuses(workspace: Workspace, now = new Date(
       const existing = stored.get(field.id);
       const item = fromField(field, workspace, existing);
       return {
-        fieldId: item.fieldId,
-        name: item.name,
-        required: item.required,
-        status: item.status,
-        gapReasons: gapReasons(item, now),
+        ...item,
+        id: existing?.id ?? field.id,
         updatedAt: existing?.updatedAt ?? workspace.updatedAt,
       };
     });
+}
+
+export async function readMaterialStatuses(workspace: Workspace, now = new Date()) {
+  return (await readCurrentMaterials(workspace)).map((item) => {
+    return {
+      fieldId: item.fieldId,
+      name: item.name,
+      required: item.required,
+      status: item.status,
+      gapReasons: gapReasons(item, now),
+      updatedAt: item.updatedAt,
+    };
+  });
+}
+
+export async function readMaterialsPayload(workspace: Workspace, now = new Date()) {
+  return payload(workspace.id, await readCurrentMaterials(workspace), now);
 }
 
 /** Scheduled sweep writes due in-app reminders once per stage without exposing record contents. */
