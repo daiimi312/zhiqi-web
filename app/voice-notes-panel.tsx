@@ -15,7 +15,6 @@ const recorderFormats = [
   ['audio/mp4', 'm4a'],
   ['audio/ogg;codecs=opus', 'ogg'],
 ] as const;
-const maxBytes = 20 * 1024 * 1024;
 const timeLabel = (milliseconds: number) => {
   const seconds = Math.floor(milliseconds / 1000);
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
@@ -34,6 +33,8 @@ export default function VoiceNotesPanel({
 }) {
   const base = `/api/workspaces/${encodeURIComponent(workspaceId)}/voice-notes`;
   const [notes, setNotes] = useState<VoiceNote[]>([]);
+  const [uploadLimitBytes, setUploadLimitBytes] = useState(20 * 1024 * 1024);
+  const uploadLimitMiB = Math.max(1, Math.round(uploadLimitBytes / 1024 / 1024));
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [warning, setWarning] = useState('');
@@ -83,7 +84,11 @@ export default function VoiceNotesPanel({
           }
           throw new Error(result.error || '无法读取会议速记，请重试');
         }
-        if (version === revision.current) setNotes(result.notes);
+        if (version === revision.current) {
+          setNotes(result.notes);
+          if (typeof result.uploadLimitBytes === 'number' && result.uploadLimitBytes > 0)
+            setUploadLimitBytes(result.uploadLimitBytes);
+        }
         // 低频刷新空闲列表，其他成员新建的速记也会出现。
         delay = result.notes.some(
           (note: VoiceNote) => note.status === 'pending' || note.status === 'transcribing',
@@ -171,6 +176,8 @@ export default function VoiceNotesPanel({
     }
     setRecording('permission');
     setError('');
+    const limitBytes = uploadLimitBytes;
+    const limitMiB = uploadLimitMiB;
     let stream: MediaStream | undefined;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -189,9 +196,9 @@ export default function VoiceNotesPanel({
       recorder.ondataavailable = ({ data }) => {
         if (!data.size || failed || signal.aborted) return;
         size += data.size;
-        if (size > maxBytes) {
+        if (size > limitBytes) {
           failed = true;
-          setError('录音超过 20 MiB，请分段录制。');
+          setError(`录音超过 ${limitMiB} MiB，请分段录制。`);
           if (recorder.state !== 'inactive') recorder.stop();
         } else chunks.push(data);
       };
@@ -283,8 +290,8 @@ export default function VoiceNotesPanel({
               onChange={(event) => {
                 const chosen = event.target.files?.[0];
                 setError('');
-                if (chosen && chosen.size > maxBytes) {
-                  setError('录音超过 20 MiB，请分段上传。');
+                if (chosen && chosen.size > uploadLimitBytes) {
+                  setError(`录音超过 ${uploadLimitMiB} MiB，请分段上传。`);
                   event.target.value = '';
                   setFile(undefined);
                 } else setFile(chosen ? { file: chosen } : undefined);

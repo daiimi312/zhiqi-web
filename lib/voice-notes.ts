@@ -14,7 +14,8 @@ import {
 import { rateLimit } from './auth.ts';
 import { extractRules, splitChunks } from './core.ts';
 import { seal, unseal } from './crypto.ts';
-import { asrUploadLimits, type AsrProtocol } from './model-options.ts';
+import { asrUploadLimits, defaultAsrProtocol, type AsrProtocol } from './model-options.ts';
+import { currentModel } from './model-runtime.ts';
 import { conflictingDates } from './notice-rules.ts';
 import { workspaceAccess, workspaceChangeDto, type WorkspaceAccess } from './p1.ts';
 import { syncMaterials } from './remind.ts';
@@ -489,7 +490,8 @@ export async function handleVoiceNotes(
       'SELECT * FROM voice_notes WHERE workspace_id=? AND owner_id=? ORDER BY created_at DESC,id',
       [workspaceId, access.ownerId],
     );
-    return json({ notes: rows.map(noteView) });
+    const protocol = currentModel().asrProtocol ?? defaultAsrProtocol;
+    return json({ notes: rows.map(noteView), uploadLimitBytes: asrUploadLimits[protocol] });
   }
   if (parts.length === 2 && operation === 'audio' && method === 'GET')
     return streamAudio(scope, noteId, request);

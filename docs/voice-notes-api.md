@@ -40,7 +40,7 @@ Qwen 兼容也可使用控制台提供的 `https://{WorkspaceId}.ap-southeast-1.
 
 | 方法与后缀 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `GET /` | 无 | 200 `{notes}`，按创建时间倒序 |
+| `GET /` | 无 | 200 `{notes, uploadLimitBytes}`，按创建时间倒序；`uploadLimitBytes` 为当前 ASR 协议单份上传上限字节数 |
 | `POST /` | multipart，必填 `file`，可选 `title`、`durationMs` | 201 `{note}`，初始 `pending` |
 | `GET /:noteId/audio` | 可选 `Range: bytes=…` | 200 完整音频，206 单段字节区间，非法范围 416 |
 | `PATCH /:noteId` | `{title?, transcript?}`，至少一项 | 200 `{note}`，仅未应用的 `ready` 状态可编辑 |
