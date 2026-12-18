@@ -9,6 +9,8 @@ import {
 import { AuthError } from './auth.ts';
 import { unexpectedApiError } from './api-errors.ts';
 import { handleTeacherAdmin, TeacherAuthError } from './teacher-auth.ts';
+import { handleAccountAdmin } from './account-api.ts';
+import { AccountError, accountErrorResponse } from './account-identity.ts';
 
 const json = (body: unknown, status: number) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -21,11 +23,13 @@ export async function handleAdminApi(request: Request, parts: string[]) {
     }
     const admin = await requireAdminSession(request);
     return (
+      (await handleAccountAdmin(request, parts, admin.id)) ??
       (await handleAdmin(request, parts, admin.id)) ??
       (await handleTeacherAdmin(request, parts, admin.id)) ??
       json({ error: '管理接口不存在' }, 404)
     );
   } catch (error) {
+    if (error instanceof AccountError) return accountErrorResponse(error);
     if (error instanceof AdminAuthRequired)
       return json({ error: error.message, code: error.code }, error.status);
     if (error instanceof AuthError || error instanceof TeacherAuthError)

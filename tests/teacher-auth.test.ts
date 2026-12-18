@@ -377,7 +377,7 @@ test('teacher application lifecycle, email ownership, review and separate mobile
   const [updated] = await query('SELECT real_name_hash FROM teacher_applications WHERE user_id=?', [
     teacher,
   ]);
-  assert.equal(updated.real_name_hash, teacherRealNameHash(updatedName));
+  assert.equal(updated.real_name_hash, teacherRealNameHash(fields.realName));
   assert.equal((await teacherStatusFor(teacher)).teacherRejectReason, null);
   const reviews = await Promise.allSettled([
     admin(administrator, reviewParts, 'POST', { decision: 'approve' }),

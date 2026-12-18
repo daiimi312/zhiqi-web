@@ -6,6 +6,7 @@ import {
   ArrowDownToLine,
   ArrowRight,
   ArrowUpRight,
+  Bell,
   BookOpen,
   CalendarDays,
   Check,
@@ -14,6 +15,7 @@ import {
   ChevronRight,
   Circle,
   Clock3,
+  Crown,
   ExternalLink,
   FileArchive,
   FileCheck2,
@@ -29,6 +31,7 @@ import {
   Sparkles,
   UploadCloud,
   UserCheck,
+  UserCog,
   Users,
   X,
   AlertCircle,
@@ -39,7 +42,7 @@ import {
   KeyRound,
   Mic,
 } from 'lucide-react';
-import type { Field, Source, Status, Task, Workspace, PersonalProfile } from '@/lib/types';
+import type { Field, Source, Task, Workspace, PersonalProfile } from '@/lib/types';
 import { conflictingDates, dateDisplayLabel } from '@/lib/notice-rules';
 import { browserRetryCodes, publicTrack, readBrowserSnapshot } from '@/lib/browser-web';
 import {
@@ -59,7 +62,14 @@ import PacksPanel from './packs-panel';
 import MembersPanel from './members-panel';
 import VoiceNotesPanel from './voice-notes-panel';
 import JoinDialog from './join-dialog';
+import {
+  AccountDeletionCooldownScreen,
+  AccountSecurityDialog,
+  IdentityCompletionModal,
+} from './account-identity-gate';
 import type {
+  AccountNotificationItem,
+  ExtendedStatus,
   MaterialsSummary,
   P1Task,
   P1Workspace,
@@ -314,7 +324,11 @@ async function api<T>(url: string, options?: RequestInit): Promise<T> {
  */
 export default function Home() {
   // 会话尚未读取时保持未确定状态，不能先展示上次账号内容。
-  const [status, setStatus] = useState<Status>();
+  const [status, setStatus] = useState<ExtendedStatus>();
+  // 组织字典是否已配置（未配置时不锁死旧用户正常使用，但在注册/设置给提示）
+  const [orgConfigured, setOrgConfigured] = useState(false);
+  // 强制补全门禁中允许直接打开注销弹窗
+  const [gateDeletionOpen, setGateDeletionOpen] = useState(false);
   // 保存当前请求的错误提示，重试前清空。
   const [error, setError] = useState('');
   // 递增版本号识别最新会话请求，较早响应不能覆盖较新状态。
@@ -325,12 +339,18 @@ export default function Home() {
     const version = ++refreshVersion.current;
     try {
       // 会话真实性由服务器 Cookie 校验决定。
-      const config = await api<Status>('status');
+      const [config, orgRes] = await Promise.all([
+        api<ExtendedStatus>('status'),
+        fetch('/api/organizations')
+          .then((res) => (res.ok ? res.json() : null))
+          .catch(() => null),
+      ]);
       // 仅最新版本的请求可以写入根组件状态。
       if (version === refreshVersion.current) {
         // 使用当前服务器会话决定显示登录页还是工作台。
         setStatus(config);
-        if (config.user?.isAdmin) window.location.replace('/admin');
+        setOrgConfigured(Boolean(orgRes?.configured));
+        if (config.user?.isAdmin && !config.deletion) window.location.replace('/admin');
         // 开始新操作或成功刷新后清除旧错误。
         setError('');
       }
@@ -408,6 +428,20 @@ export default function Home() {
     );
   // 空站点先创建部署账号；初始化状态始终以服务器返回值为准。
   if (status.setupRequired) return <SetupPanel onCompleted={sessionChanged} />;
+  // 处于注销冷静期：优先拦截并展示剩余天数小时与撤销注销界面。
+  if (status.deletion?.status === 'pending' && status.user) {
+    return (
+      <AccountDeletionCooldownScreen
+        username={status.user.username}
+        deletion={status.deletion}
+        onCanceled={sessionChanged}
+        onLogout={async () => {
+          await api('auth/logout', { method: 'POST', body: '{}' });
+          await sessionChanged();
+        }}
+      />
+    );
+  }
   // 服务要求认证或没有有效用户时渲染账号表单。
   if (status.auth || !status.user)
     return (
@@ -426,6 +460,38 @@ export default function Home() {
         </div>
       </main>
     );
+  // 组织字典已配置且实名/班级资料未补全：强制补全门禁（除退出登录/注销账号外不可进入业务功能）。
+  if (
+    orgConfigured &&
+    status.identity &&
+    status.identity.required.length > 0 &&
+    !status.identity.complete
+  ) {
+    return (
+      <>
+        <IdentityCompletionModal
+          username={status.user.username}
+          identity={status.identity}
+          isAdmin={status.user.isAdmin}
+          onCompleted={sessionChanged}
+          onOpenDeletion={() => setGateDeletionOpen(true)}
+          onLogout={async () => {
+            await api('auth/logout', { method: 'POST', body: '{}' });
+            await sessionChanged();
+          }}
+        />
+        <AccountSecurityDialog
+          open={gateDeletionOpen}
+          username={status.user.username}
+          identity={status.identity}
+          isAdmin={status.user.isAdmin}
+          initialTab="deletion"
+          onClose={() => setGateDeletionOpen(false)}
+          onUpdated={sessionChanged}
+        />
+      </>
+    );
+  }
   // 账号切换会卸载旧工作台；其迟到响应无法把上一用户资料写入新账号界面。
   return <WorkspaceHome key={status.user.id} status={status} onSessionChanged={sessionChanged} />;
 }
@@ -438,7 +504,7 @@ function WorkspaceHome({
   status,
   onSessionChanged,
 }: {
-  status: Status;
+  status: ExtendedStatus;
   onSessionChanged: () => Promise<void>;
 }) {
   // 仅保存当前登录账号可访问的事项（本人拥有 + 已加入协作），账号切换时整体卸载重建。
@@ -508,13 +574,27 @@ function WorkspaceHome({
   // 比赛通知与队伍管理弹窗开关与默认分栏。
   const [joinDialog, setJoinDialog] = useState(false);
   const [joinDialogMode, setJoinDialogMode] = useState<'class' | 'team'>('class');
+  const [joinInitialTeamId, setJoinInitialTeamId] = useState<string | undefined>(undefined);
+  // 账号与安全弹窗（实名锁定展示 / 修改用户名 / 注销账号）
+  const [securityDialog, setSecurityDialog] = useState(false);
+  // 队伍与队长未读通知（首页横幅、我的队伍红点与比赛通知同步）
+  const [accountNotifications, setAccountNotifications] = useState<AccountNotificationItem[]>([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
   // 根据选中 ID 找当前事项，找不到时渲染空状态。
   const current = workspaces.find((item) => item.id === activeId);
   const currentRole = current?.membershipRole ?? 'owner';
+  const currentTeam = current?.teamId
+    ? myTeams.find((item) => item.id === current.teamId) || null
+    : null;
+  const currentTeamHasLeader = currentTeam ? currentTeam.hasLeader !== false : true;
   // 个人事项 owner 或「原创建者且仍任当前队长」由后端标记 canUsePrivateWorkspace=true，开放私人问答/资格/核验/导入；
-  // 队伍事项当前队长（leader）接手任务日期编辑/确认/指派、材料包导出提交与队伍事项删除。
-  const isOwner = current ? (current.canUsePrivateWorkspace ?? currentRole === 'owner') : false;
-  const canManagePlan = current ? currentRole === 'owner' || currentRole === 'leader' : false;
+  // 队伍事项当前队长（leader）接手任务日期编辑/确认/指派、材料包导出提交与队伍事项删除；无队长时禁用管理操作。
+  const isOwner = current
+    ? (current.canUsePrivateWorkspace ?? currentRole === 'owner') && currentTeamHasLeader
+    : false;
+  const canManagePlan = current
+    ? (currentRole === 'owner' || currentRole === 'leader') && currentTeamHasLeader
+    : false;
   // 统计当前账号全部事项中已确认且尚未完成的待办。
   const totalTasks = workspaces
     .flatMap((item) => item.tasks)
@@ -585,7 +665,35 @@ function WorkspaceHome({
       setBusy('');
     }
   }
-  // 并行读取当前账号的事项、个人条件与所属队伍。
+  const loadNotifications = useCallback(async () => {
+    try {
+      const res = await fetch('/api/account/notifications');
+      if (!res.ok) return;
+      const data = await res.json();
+      setAccountNotifications(Array.isArray(data.notifications) ? data.notifications : []);
+      setUnreadNotifCount(Number(data.unreadCount || 0));
+    } catch {
+      /* 忽略通知轮询错误 */
+    }
+  }, []);
+
+  const markNotificationsRead = useCallback(
+    async (ids?: string[]) => {
+      try {
+        await fetch('/api/account/notifications/read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(ids ? { ids } : {}),
+        });
+        await loadNotifications();
+      } catch {
+        /* 忽略已读上报失败 */
+      }
+    },
+    [loadNotifications],
+  );
+
+  // 并行读取当前账号的事项、个人条件、所属队伍与未读通知。
   const load = useCallback(async () => {
     const [items, personal, teamRes] = await Promise.all([
       api<P1Workspace[]>('workspaces'),
@@ -593,6 +701,7 @@ function WorkspaceHome({
       fetch('/api/teams')
         .then((res) => (res.ok ? res.json() : null))
         .catch(() => null),
+      loadNotifications(),
     ]);
     setProfile(personal);
     setWorkspaces(items);
@@ -602,7 +711,7 @@ function WorkspaceHome({
     setActiveId((previous) =>
       items.some((item) => item.id === previous) ? previous : items[0]?.id || '',
     );
-  }, []);
+  }, [loadNotifications]);
 
   const silentRefresh = useCallback(async () => {
     const now = Date.now();
@@ -690,10 +799,11 @@ function WorkspaceHome({
     // 所有输入重置后再打开弹窗。
     setUpload(true);
   }
-  function openJoin(mode: 'class' | 'team' = 'class') {
+  function openJoin(mode: 'class' | 'team' = 'class', teamId?: string) {
     setError('');
     setNotice('');
     setJoinDialogMode(mode);
+    setJoinInitialTeamId(teamId);
     setJoinDialog(true);
     setMobileNav(false);
   }
@@ -1040,6 +1150,11 @@ function WorkspaceHome({
           <button type="button" className="nav-item" onClick={() => openJoin('class')}>
             <Users size={16} />
             比赛通知 / 我的队伍
+            {unreadNotifCount > 0 && (
+              <span className="nav-unread-badge" aria-label={`${unreadNotifCount} 条未读通知`}>
+                {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+              </span>
+            )}
           </button>
         </div>
         <div className="sidebar-section">
@@ -1112,10 +1227,15 @@ function WorkspaceHome({
               <span className="avatar">{status.user?.username.slice(0, 1).toUpperCase()}</span>
               <div className="profile-info">
                 <div className="profile-name-row">
-                  <strong>{status.user?.username}</strong>
+                  <strong>{status.identity?.profile?.realName || status.user?.username}</strong>
                   <span className="profile-role-badge">学生</span>
                 </div>
-                <small>个人工作空间</small>
+                <small>
+                  @{status.user?.username}
+                  {status.identity?.profile?.className
+                    ? ` · ${status.identity.profile.className}`
+                    : ' · 个人工作空间'}
+                </small>
               </div>
             </div>
             <div className="profile-actions">
@@ -1129,6 +1249,16 @@ function WorkspaceHome({
               >
                 <ShieldCheck size={14} />
                 <span>个人条件</span>
+              </button>
+              <button
+                type="button"
+                className="profile-action-btn"
+                aria-label="账号与安全"
+                title="实名资料、修改用户名与注销账号"
+                onClick={() => setSecurityDialog(true)}
+              >
+                <UserCog size={14} />
+                <span>账号与安全</span>
               </button>
               <button
                 type="button"
@@ -1247,6 +1377,76 @@ function WorkspaceHome({
               </div>
             </div>
           </section>
+
+          {/* 未读队伍与队长通知横幅（教师拉人入队、暂无队长提示、任命/变更队长、移队/移除） */}
+          {unreadNotifCount > 0 && (
+            <section className="home-notif-strip" role="region" aria-label="队伍与队长通知">
+              <div className="home-notif-strip-head">
+                <strong>
+                  <Bell size={15} />
+                  你有 {unreadNotifCount} 条未读队伍与队长通知
+                </strong>
+                <div className="home-notif-strip-actions">
+                  <button
+                    type="button"
+                    className="button primary small"
+                    onClick={() => {
+                      const firstUnread = accountNotifications.find((n) => !n.readAt);
+                      openJoin('team', firstUnread?.teamId || undefined);
+                    }}
+                  >
+                    <Crown size={13} />
+                    查看我的队伍 / 申请队长
+                  </button>
+                  <button
+                    type="button"
+                    className="button secondary small"
+                    onClick={() => void markNotificationsRead()}
+                  >
+                    全部标为已读
+                  </button>
+                </div>
+              </div>
+              <ul className="home-notif-strip-list">
+                {accountNotifications
+                  .filter((n) => !n.readAt)
+                  .slice(0, 3)
+                  .map((item) => (
+                    <li key={item.id}>
+                      <span>{item.message}</span>
+                      <button
+                        type="button"
+                        className="text-link-btn"
+                        onClick={() => {
+                          openJoin('team', item.teamId || undefined);
+                          void markNotificationsRead([item.id]);
+                        }}
+                      >
+                        立即查看 →
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            </section>
+          )}
+
+          {/* 无队长共享事项管理权限限制提示 */}
+          {current && !currentTeamHasLeader && (
+            <div role="status" className="alert warning">
+              <Crown size={16} />
+              <span>
+                当前事项所属队伍「{currentTeam?.name || current.teamName || ''}
+                」暂无队长：提交材料包、管理共享事项等队长权限操作已禁用，需先申请队长；普通队员仍可查看与准备草稿。
+              </span>
+              <button
+                type="button"
+                className="button primary small"
+                onClick={() => openJoin('team', currentTeam?.id)}
+              >
+                去申请队长
+              </button>
+            </div>
+          )}
 
           {/* 当前操作失败提示，只有存在错误时才占用布局。 */}
           {error && (
@@ -1979,7 +2179,12 @@ function WorkspaceHome({
 
                   {/* 材料包一键生成、版本导出与审核批注。 */}
                   {tab === 'packs' && (
-                    <PacksPanel key={current.id} workspace={current} onSource={showSource} />
+                    <PacksPanel
+                      key={current.id}
+                      workspace={current}
+                      teamHasLeader={currentTeamHasLeader}
+                      onSource={showSource}
+                    />
                   )}
 
                   {/* 团队成员与指导教师（由队伍自动同步，无单事项邀请码）。 */}
@@ -2663,6 +2868,10 @@ function WorkspaceHome({
       {joinDialog && (
         <JoinDialog
           initialMode={joinDialogMode}
+          initialTeamId={joinInitialTeamId}
+          identity={status.identity}
+          notifications={accountNotifications}
+          onNotificationsChanged={loadNotifications}
           onClose={() => setJoinDialog(false)}
           onWorkspaceClaimed={async (workspace) => {
             update(workspace);
@@ -2676,6 +2885,14 @@ function WorkspaceHome({
           }}
         />
       )}
+      <AccountSecurityDialog
+        open={securityDialog}
+        username={status.user?.username || ''}
+        identity={status.identity}
+        isAdmin={status.user?.isAdmin}
+        onClose={() => setSecurityDialog(false)}
+        onUpdated={onSessionChanged}
+      />
       {/* 个人条件只使用当前账号资料，保存后触发资格结果指纹刷新。 */}
       {profileDialog && profile && (
         <ProfileDialog
@@ -2758,6 +2975,76 @@ function WorkspaceHome({
                   required
                 />
               </label>
+              {/* 未读队伍与队长通知横幅（教师拉人入队、暂无队长提示、任命/变更队长、移队/移除） */}
+              {unreadNotifCount > 0 && (
+                <section className="home-notif-strip" role="region" aria-label="队伍与队长通知">
+                  <div className="home-notif-strip-head">
+                    <strong>
+                      <Bell size={15} />
+                      你有 {unreadNotifCount} 条未读队伍与队长通知
+                    </strong>
+                    <div className="home-notif-strip-actions">
+                      <button
+                        type="button"
+                        className="button primary small"
+                        onClick={() => {
+                          const firstUnread = accountNotifications.find((n) => !n.readAt);
+                          openJoin('team', firstUnread?.teamId || undefined);
+                        }}
+                      >
+                        <Crown size={13} />
+                        查看我的队伍 / 申请队长
+                      </button>
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => void markNotificationsRead()}
+                      >
+                        全部标为已读
+                      </button>
+                    </div>
+                  </div>
+                  <ul className="home-notif-strip-list">
+                    {accountNotifications
+                      .filter((n) => !n.readAt)
+                      .slice(0, 3)
+                      .map((item) => (
+                        <li key={item.id}>
+                          <span>{item.message}</span>
+                          <button
+                            type="button"
+                            className="text-link-btn"
+                            onClick={() => {
+                              openJoin('team', item.teamId || undefined);
+                              void markNotificationsRead([item.id]);
+                            }}
+                          >
+                            立即查看 →
+                          </button>
+                        </li>
+                      ))}
+                  </ul>
+                </section>
+              )}
+
+              {/* 无队长共享事项管理权限限制提示 */}
+              {current && !currentTeamHasLeader && (
+                <div role="status" className="alert warning">
+                  <Crown size={16} />
+                  <span>
+                    当前事项所属队伍「{currentTeam?.name || current.teamName || ''}
+                    」暂无队长：提交材料包、管理共享事项等队长权限操作已禁用，需先申请队长；普通队员仍可查看与准备草稿。
+                  </span>
+                  <button
+                    type="button"
+                    className="button primary small"
+                    onClick={() => openJoin('team', currentTeam?.id)}
+                  >
+                    去申请队长
+                  </button>
+                </div>
+              )}
+
               {/* 当前操作失败提示，只有存在错误时才占用布局。 */}
               {error && (
                 <p role="alert" className="error-text">
@@ -2801,6 +3088,76 @@ function WorkspaceHome({
             <p className="subtle-note">
               将删除「{deleteTarget.title}」及其关联通知、待办和问答记录。
             </p>
+            {/* 未读队伍与队长通知横幅（教师拉人入队、暂无队长提示、任命/变更队长、移队/移除） */}
+            {unreadNotifCount > 0 && (
+              <section className="home-notif-strip" role="region" aria-label="队伍与队长通知">
+                <div className="home-notif-strip-head">
+                  <strong>
+                    <Bell size={15} />
+                    你有 {unreadNotifCount} 条未读队伍与队长通知
+                  </strong>
+                  <div className="home-notif-strip-actions">
+                    <button
+                      type="button"
+                      className="button primary small"
+                      onClick={() => {
+                        const firstUnread = accountNotifications.find((n) => !n.readAt);
+                        openJoin('team', firstUnread?.teamId || undefined);
+                      }}
+                    >
+                      <Crown size={13} />
+                      查看我的队伍 / 申请队长
+                    </button>
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() => void markNotificationsRead()}
+                    >
+                      全部标为已读
+                    </button>
+                  </div>
+                </div>
+                <ul className="home-notif-strip-list">
+                  {accountNotifications
+                    .filter((n) => !n.readAt)
+                    .slice(0, 3)
+                    .map((item) => (
+                      <li key={item.id}>
+                        <span>{item.message}</span>
+                        <button
+                          type="button"
+                          className="text-link-btn"
+                          onClick={() => {
+                            openJoin('team', item.teamId || undefined);
+                            void markNotificationsRead([item.id]);
+                          }}
+                        >
+                          立即查看 →
+                        </button>
+                      </li>
+                    ))}
+                </ul>
+              </section>
+            )}
+
+            {/* 无队长共享事项管理权限限制提示 */}
+            {current && !currentTeamHasLeader && (
+              <div role="status" className="alert warning">
+                <Crown size={16} />
+                <span>
+                  当前事项所属队伍「{currentTeam?.name || current.teamName || ''}
+                  」暂无队长：提交材料包、管理共享事项等队长权限操作已禁用，需先申请队长；普通队员仍可查看与准备草稿。
+                </span>
+                <button
+                  type="button"
+                  className="button primary small"
+                  onClick={() => openJoin('team', currentTeam?.id)}
+                >
+                  去申请队长
+                </button>
+              </div>
+            )}
+
             {/* 当前操作失败提示，只有存在错误时才占用布局。 */}
             {error && (
               <p role="alert" className="error-text">

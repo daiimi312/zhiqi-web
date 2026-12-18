@@ -121,10 +121,16 @@ export async function isSiteAdministrator(userId: string) {
 export async function assignSiteAdministrator(username: string) {
   return transaction(async () => {
     await lockInstallation();
-    const [user] = await query('SELECT id FROM users WHERE username=?', [
-      username.trim().toLowerCase(),
-    ]);
+    const [user] = await query(
+      'SELECT id FROM users WHERE LOWER(username)=?' +
+        (process.env.DATABASE_URL ? ' FOR UPDATE' : ''),
+      [username.trim().toLowerCase()],
+    );
     if (!user) throw new Error('账号不存在');
+    const [pending] = await query('SELECT user_id FROM account_deletions WHERE user_id=?', [
+      String(user.id),
+    ]);
+    if (pending) throw new Error('待注销账号不能设为管理员');
     const existing = await readSiteSetting<Installation>('installation');
     // 重复指定同一账号可安全重跑，禁止悄悄替换已有管理员。
     if (existing && existing.ownerId !== String(user.id))

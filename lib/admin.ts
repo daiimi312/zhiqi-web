@@ -7,6 +7,7 @@ import { readSiteSetting } from './site-settings.ts';
 import { query, transaction } from './store.ts';
 import { expirePendingTeachers, TeacherAuthError } from './teacher-auth.ts';
 import { isoDate, teamCompetitions, teamTeachers, readTeacherProfile } from './team-teachers.ts';
+import { identityView } from './account-identity.ts';
 
 type Row = Awaited<ReturnType<typeof query>>[number];
 const headers = { 'Cache-Control': 'no-store' };
@@ -121,12 +122,20 @@ async function listUsers(search: URLSearchParams) {
     if (!profiles.has(id)) profiles.set(id, readTeacherProfile(row.profile));
     return profiles.get(id)!;
   };
+  const identities = new Map<string, Awaited<ReturnType<typeof identityView>>>();
+  if (q) for (const user of all) identities.set(user.id, await identityView(user.id));
   const filtered = all.filter((user) => {
     if ((role !== 'all' && user.role !== role) || (status && user.teacherStatus !== status))
       return false;
     if (!q || user.username.toLowerCase().includes(q)) return true;
     const details = profile(user.row);
+    const identity = identities.get(user.id)?.profile;
     return [
+      identity?.realName,
+      identity?.studentNumber,
+      identity?.schoolName,
+      identity?.departmentName,
+      identity?.className,
       details.realName,
       details.schoolEmail,
       details.employeeNo,
@@ -135,16 +144,20 @@ async function listUsers(search: URLSearchParams) {
   });
   const { rows, nextCursor } = paginate(filtered, all, cursor, limit);
   return {
-    users: rows.map(({ row, ...user }) => {
-      const details = profile(row);
-      return {
-        ...user,
-        realName: details.realName ?? '',
-        department: details.department ?? '',
-        employeeNo: details.employeeNo ?? '',
-        schoolEmail: details.schoolEmail ?? '',
-      };
-    }),
+    users: await Promise.all(
+      rows.map(async ({ row, ...user }) => {
+        const details = profile(row);
+        const identity = identities.get(user.id) ?? (await identityView(user.id));
+        return {
+          ...user,
+          realName: identity.profile.realName ?? details.realName ?? '',
+          department: identity.profile.departmentName || details.department || '',
+          employeeNo: details.employeeNo ?? '',
+          schoolEmail: details.schoolEmail ?? '',
+          identity,
+        };
+      }),
+    ),
     nextCursor,
   };
 }

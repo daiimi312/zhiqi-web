@@ -113,20 +113,21 @@ const dashboard = (id: string, competitionId: string, status = 200) =>
   call(id, ['teacher', 'competitions', competitionId, 'dashboard'], status);
 
 test('shared titles merge only identical advisor scopes, and revocation, reuse and deletion preserve formal relations', async () => {
-  const [a, b, c, captain] = await Promise.all([
+  const [a, b, c, captain, otherCaptain] = await Promise.all([
     account(true),
     account(true),
     account(true),
     account(false),
+    account(false),
   ]);
   const [team1, team2, team3] = [
     await team(captain, '模拟队伍一', [a, b]),
-    await team(captain, '模拟队伍二', [b, a]),
+    await team(otherCaptain, '模拟队伍二', [b, a]),
     await team(captain, '模拟队伍三', [b, c]),
   ];
   const one = await shared(captain, '  共享\t   开发赛 ', team1);
   await shared(captain, '共享 开发赛', team1);
-  await shared(captain, '共享 开发赛', team2);
+  await shared(otherCaptain, '共享 开发赛', team2);
   await shared(captain, '共享 开发赛', team3);
   await shared(captain, '不同标题', team1);
   await shared(captain, '不得读取的私人事项', null);
@@ -198,6 +199,7 @@ test('shared titles merge only identical advisor scopes, and revocation, reuse a
     (competition: { automatic?: boolean }) => competition.automatic,
   );
   assert.equal(own.automatic, true);
+  assert.equal(own.allowMultipleTeams, false);
   assert.notEqual(own.id, other.id);
   assert.equal(own.teamCount, 2);
   assert.equal(other.teamCount, 1);
@@ -267,7 +269,7 @@ test('shared titles merge only identical advisor scopes, and revocation, reuse a
     );
   assert.ok(derived && derived.id !== own.id);
   await dashboard(a, derived.id, 404);
-  await call(captain, ['teams', team2, 'teachers', a], 200, 'DELETE');
+  await call(otherCaptain, ['teams', team2, 'teachers', a], 200, 'DELETE');
   await dashboard(a, own.id, 404);
   await dashboard(b, own.id, 404);
   await call(b, ['teacher', 'notices', published.notice.id], 404);

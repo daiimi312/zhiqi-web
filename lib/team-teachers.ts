@@ -4,6 +4,7 @@ import { isSiteAdministrator } from './installation.ts';
 import { query } from './store.ts';
 import { detachAdvisedCompetitions } from './advised-competitions.ts';
 import { TeacherAuthError } from './teacher-auth.ts';
+import { AccountError } from './account-identity.ts';
 
 export const isoDate = (value: unknown) =>
   value == null ? null : new Date(Number(value)).toISOString();
@@ -51,12 +52,21 @@ export async function teamCompetitions(teamId: string) {
 export async function addTeamTeacher(teamId: string, actorId: string, body: unknown) {
   const { teacherUuid } = z.object({ teacherUuid: z.uuid() }).strict().parse(body);
   const [teacher] = await query(
-    'SELECT u.id,a.teacher_status FROM users u LEFT JOIN teacher_applications a ON a.user_id=u.id WHERE u.id=?',
+    `SELECT u.id,a.teacher_status,i.school_hash FROM users u LEFT JOIN teacher_applications a ON a.user_id=u.id
+     LEFT JOIN account_identities i ON i.user_id=u.id LEFT JOIN account_deletions d ON d.user_id=u.id
+     WHERE u.id=? AND d.user_id IS NULL`,
     [teacherUuid],
   );
   if (!teacher) throw new TeacherAuthError('教师 UUID 对应的账号不存在', 404);
   if (teacher.teacher_status !== 'verified' && !(await isSiteAdministrator(teacherUuid)))
     throw new TeacherAuthError('该账号未通过教师认证，不能添加为指导教师', 400);
+  const [foreign] = await query(
+    `SELECT i.user_id FROM team_members m JOIN account_identities i ON i.user_id=m.user_id
+    WHERE m.team_id=? AND i.school_hash IS NOT NULL AND i.school_hash<>? LIMIT 1`,
+    [teamId, String(teacher.school_hash ?? '')],
+  );
+  if (foreign && !(await isSiteAdministrator(teacherUuid)))
+    throw new AccountError('不能邀请其他学校的指导教师', 403, 'CROSS_SCHOOL');
   const [existing] = await query(
     'SELECT teacher_user_id FROM team_teachers WHERE team_id=? AND teacher_user_id=?',
     [teamId, teacherUuid],

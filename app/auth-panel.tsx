@@ -22,7 +22,11 @@ import {
   ShieldCheck,
   UserRound,
 } from 'lucide-react';
-import type { ExtendedStatus } from './v2-types';
+import type {
+  ExtendedStatus,
+  OrganizationSchoolOption,
+  PublicOrganizationsResponse,
+} from './v2-types';
 
 // 四种账号操作共用表单，mode 决定字段、标题和提交接口。
 type Mode = 'login' | 'register' | 'reset-password' | 'recover-username';
@@ -36,10 +40,10 @@ type Props = {
 };
 
 // 账号请求统一发送 JSON，Cookie 由浏览器按同源规则携带。
-async function auth(action: string, body: unknown) {
+async function auth(action: string, body: unknown, extraHeaders?: Record<string, string>) {
   const response = await fetch(`/api/auth/${action}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(extraHeaders || {}) },
     body: JSON.stringify(body),
   });
   const result = await response.json().catch(() => ({}));
@@ -66,10 +70,17 @@ export default function AuthPanel({
   const [username, setUsername] = useState('');
   const [contact, setContact] = useState('');
 
-  // 教师注册必填信息
+  // 实名与组织字典字段（学生与教师共用学校/系部）
   const [realName, setRealName] = useState('');
-  const [department, setDepartment] = useState('');
+  const [studentNumber, setStudentNumber] = useState('');
+  const [gender, setGender] = useState<'男' | '女' | ''>('');
+  const [schoolId, setSchoolId] = useState('');
+  const [departmentId, setDepartmentId] = useState('');
+  const [classId, setClassId] = useState('');
   const [employeeNo, setEmployeeNo] = useState('');
+  const [orgs, setOrgs] = useState<OrganizationSchoolOption[]>([]);
+  const [orgConfigured, setOrgConfigured] = useState(true);
+  const [orgLoaded, setOrgLoaded] = useState(false);
 
   // 密码仅保存在当前组件内存，不写入浏览器存储。
   const [password, setPassword] = useState('');
@@ -105,6 +116,31 @@ export default function AuthPanel({
       setMode('register');
     }
   }, []);
+
+  useEffect(() => {
+    if (mode !== 'register') return;
+    let active = true;
+    fetch('/api/organizations')
+      .then((res) => res.json())
+      .then((data: PublicOrganizationsResponse) => {
+        if (!active) return;
+        setOrgs(Array.isArray(data?.schools) ? data.schools : []);
+        setOrgConfigured(Boolean(data?.configured));
+        setOrgLoaded(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setOrgLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode]);
+
+  const selectedSchool = orgs.find((item) => item.id === schoolId) || null;
+  const orgDepartments = selectedSchool?.departments || [];
+  const selectedDepartment = orgDepartments.find((item) => item.id === departmentId) || null;
+  const orgClasses = selectedDepartment?.classes || [];
 
   const ready = delivery.email;
   const recovery = mode === 'reset-password' || mode === 'recover-username';
@@ -168,6 +204,10 @@ export default function AuthPanel({
     try {
       const statusRes = await fetch('/api/status');
       const statusData = (await statusRes.json().catch(() => ({}))) as ExtendedStatus;
+      if (statusData?.deletion?.status === 'pending') {
+        await onAuthenticated();
+        return;
+      }
       const user = statusData?.user;
       if (!user) {
         await onAuthenticated();
@@ -208,19 +248,54 @@ export default function AuthPanel({
       setError(isTeacher ? '请先向学校邮箱获取 6 位验证码' : '请先获取验证码');
       return;
     }
+    if (mode === 'register' && orgConfigured) {
+      if (!schoolId || !departmentId) {
+        setError('请选择所属学校与系部');
+        return;
+      }
+      if (!isTeacher) {
+        const cleaned = realName.trim().replace(/\s+/g, '');
+        if (cleaned.length < 2 || cleaned.length > 12) {
+          setError('真实姓名需为 2–12 个字');
+          return;
+        }
+        if (!studentNumber.trim()) {
+          setError('请输入学号');
+          return;
+        }
+        if (!classId) {
+          setError('请选择所属班级');
+          return;
+        }
+        if (gender !== '男' && gender !== '女') {
+          setError('请选择性别（男 / 女）');
+          return;
+        }
+      }
+    }
     setBusy(mode === 'login' ? '正在登录' : '正在提交');
     try {
       if (mode === 'register' && isTeacher) {
-        await auth('register-teacher', {
-          challengeId,
-          code: code.trim(),
-          contact: contact.trim(),
-          username: username.trim(),
-          password,
-          realName: realName.trim(),
-          department: department.trim(),
-          employeeNo: employeeNo.trim(),
-        });
+        await auth(
+          'register-teacher',
+          {
+            challengeId,
+            code: code.trim(),
+            contact: contact.trim(),
+            username: username.trim(),
+            password,
+            realName: realName.trim(),
+            employeeNo: employeeNo.trim(),
+            ...(orgConfigured
+              ? {
+                  schoolId,
+                  departmentId,
+                  department: selectedDepartment?.name || '',
+                }
+              : { department: '待配置' }),
+          },
+          orgConfigured ? { 'X-Zhiqi-Identity': '1' } : undefined,
+        );
         window.location.href = '/teacher';
         return;
       }
@@ -228,13 +303,35 @@ export default function AuthPanel({
       const result = await auth(
         mode,
         mode === 'login'
-          ? { identifier: identifier.trim(), password, ...(isTeacher ? { role: 'teacher' } : {}) }
-          : {
-              username: username.trim(),
-              contact: contact.trim(),
-              password: mode === 'recover-username' ? undefined : password,
-              ...(needsCode ? { challengeId, code: code.trim() } : {}),
-            },
+          ? {
+              identifier: identifier.trim(),
+              password,
+              role: isTeacher ? 'teacher' : 'student',
+            }
+          : mode === 'register'
+            ? {
+                username: username.trim(),
+                contact: contact.trim(),
+                password,
+                ...(needsCode ? { challengeId, code: code.trim() } : {}),
+                ...(orgConfigured
+                  ? {
+                      realName: realName.trim(),
+                      studentNumber: studentNumber.trim(),
+                      schoolId,
+                      departmentId,
+                      classId,
+                      gender,
+                    }
+                  : {}),
+              }
+            : {
+                username: username.trim(),
+                contact: contact.trim(),
+                password: mode === 'recover-username' ? undefined : password,
+                ...(needsCode ? { challengeId, code: code.trim() } : {}),
+              },
+        mode === 'register' && orgConfigured ? { 'X-Zhiqi-Identity': '1' } : undefined,
       );
 
       if (mode === 'login') {
@@ -372,11 +469,13 @@ export default function AuthPanel({
 
           {mode === 'login' ? (
             <label>
-              {isTeacher ? '学校邮箱 / 用户名 / 真实姓名' : '用户名 / 邮箱'}
+              {isTeacher ? '学校邮箱 / 用户名 / 真实姓名' : '用户名 / 邮箱 / 真实姓名'}
               <input
                 autoComplete="username"
                 placeholder={
-                  isTeacher ? '输入学校邮箱、用户名或认证时填写的真实姓名' : '输入用户名/邮箱'
+                  isTeacher
+                    ? '输入学校邮箱、用户名或认证时填写的真实姓名'
+                    : '输入用户名、邮箱或真实姓名'
                 }
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
@@ -405,6 +504,114 @@ export default function AuthPanel({
                 </label>
               )}
 
+              {mode === 'register' && orgLoaded && !orgConfigured && (
+                <p className="auth-hint">
+                  站点尚未配置学校/系部/班级组织字典，请联系管理员先在管理后台配置组织架构后再补全实名资料。
+                </p>
+              )}
+
+              {mode === 'register' && !isTeacher && orgConfigured && (
+                <>
+                  <div className="auth-two-col">
+                    <label>
+                      真实姓名（2–12 字，锁定）
+                      <input
+                        placeholder="输入真实姓名"
+                        value={realName}
+                        onChange={(e) => setRealName(e.target.value)}
+                        required
+                        minLength={2}
+                        maxLength={20}
+                        disabled={!!busy}
+                      />
+                    </label>
+                    <label>
+                      学号（提交后锁定）
+                      <input
+                        placeholder="输入学号"
+                        value={studentNumber}
+                        onChange={(e) => setStudentNumber(e.target.value)}
+                        required
+                        maxLength={60}
+                        disabled={!!busy}
+                      />
+                    </label>
+                  </div>
+                  <div className="auth-two-col">
+                    <label>
+                      性别（提交后锁定）
+                      <select
+                        value={gender}
+                        onChange={(e) => setGender(e.target.value as '男' | '女' | '')}
+                        required
+                        disabled={!!busy}
+                      >
+                        <option value="">请选择性别</option>
+                        <option value="男">男</option>
+                        <option value="女">女</option>
+                      </select>
+                    </label>
+                    <label>
+                      学校
+                      <select
+                        value={schoolId}
+                        onChange={(e) => {
+                          setSchoolId(e.target.value);
+                          setDepartmentId('');
+                          setClassId('');
+                        }}
+                        required
+                        disabled={!!busy}
+                      >
+                        <option value="">请选择学校</option>
+                        {orgs.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="auth-two-col">
+                    <label>
+                      系部
+                      <select
+                        value={departmentId}
+                        onChange={(e) => {
+                          setDepartmentId(e.target.value);
+                          setClassId('');
+                        }}
+                        required
+                        disabled={!!busy || !schoolId}
+                      >
+                        <option value="">{schoolId ? '请选择系部' : '请先选学校'}</option>
+                        {orgDepartments.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      班级
+                      <select
+                        value={classId}
+                        onChange={(e) => setClassId(e.target.value)}
+                        required
+                        disabled={!!busy || !departmentId}
+                      >
+                        <option value="">{departmentId ? '请选择班级' : '请先选系部'}</option>
+                        {orgClasses.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                </>
+              )}
+
               {mode === 'register' && isTeacher && (
                 <>
                   <div className="auth-two-col">
@@ -431,17 +638,45 @@ export default function AuthPanel({
                       />
                     </label>
                   </div>
-                  <label>
-                    院 / 系
-                    <input
-                      placeholder="例如：计算机科学与技术学院"
-                      value={department}
-                      onChange={(e) => setDepartment(e.target.value)}
-                      required
-                      maxLength={100}
-                      disabled={!!busy}
-                    />
-                  </label>
+                  {orgConfigured && (
+                    <div className="auth-two-col">
+                      <label>
+                        学校
+                        <select
+                          value={schoolId}
+                          onChange={(e) => {
+                            setSchoolId(e.target.value);
+                            setDepartmentId('');
+                          }}
+                          required
+                          disabled={!!busy}
+                        >
+                          <option value="">请选择学校</option>
+                          {orgs.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        系部
+                        <select
+                          value={departmentId}
+                          onChange={(e) => setDepartmentId(e.target.value)}
+                          required
+                          disabled={!!busy || !schoolId}
+                        >
+                          <option value="">{schoolId ? '请选择系部' : '请先选学校'}</option>
+                          {orgDepartments.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
                 </>
               )}
 

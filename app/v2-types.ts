@@ -168,6 +168,7 @@ export type CompetitionSummary = {
   id: string;
   name: string;
   description: string;
+  allowMultipleTeams?: boolean;
   role: 'owner' | 'collaborator';
   automatic?: boolean;
   teamCount: number;
@@ -243,15 +244,24 @@ export type TeamSummary = {
   name: string;
   myRole: 'leader' | 'member';
   memberCount: number;
+  memberLimit?: number | null;
+  hasLeader?: boolean;
+  canApplyLeader?: boolean;
   competitions: TeamCompetitionLink[];
   createdAt?: string;
 };
 
 export type TeamMember = {
   id: string;
+  memberId?: string;
   userId: string;
+  username?: string;
   role: 'leader' | 'member';
   realName: string;
+  displayName?: string;
+  classId?: string | null;
+  className?: string | null;
+  gender?: '男' | '女' | string | null;
   studentNumber: string | null;
   joinedAt: string;
 };
@@ -260,6 +270,11 @@ export type TeamDetail = {
   id: string;
   name: string;
   myRole: 'leader' | 'member';
+  memberCount?: number;
+  memberLimit?: number | null;
+  hasLeader?: boolean;
+  canApplyLeader?: boolean;
+  leader?: TeamMember | null;
   createdAt: string;
   members: TeamMember[];
   teachers?: TeamAdvisor[];
@@ -349,12 +364,14 @@ export type TeacherCompetitionDashboard = {
     id: string;
     name: string;
     description?: string;
+    allowMultipleTeams?: boolean;
   };
   notices: TeacherCompetitionNotice[];
   selectedNoticeId: string | null;
   summary: {
     teamCount: number;
     memberCount: number;
+    uniqueStudentCount?: number;
     readCount: number;
     readRate: number;
     confirmedCount: number;
@@ -371,8 +388,14 @@ export type TeacherCompetitionDashboard = {
 };
 
 export type TeacherTeamMemberDrilldown = {
+  id?: string;
   memberId: string;
+  userId?: string;
+  username?: string;
   realName: string;
+  displayName?: string;
+  className?: string | null;
+  gender?: string | null;
   studentNumber: string | null;
   role: 'leader' | 'member';
   readAt: string | null;
@@ -397,10 +420,22 @@ export type TeacherTeamLatestSubmission = {
 };
 
 export type TeacherCompetitionTeamRow = {
+  id?: string;
   teamId: string;
+  name?: string;
   teamName: string;
+  leader?: {
+    memberId?: string;
+    userId?: string;
+    realName: string;
+    studentNumber: string | null;
+  } | null;
   leaderName: string;
   leaderStudentNumber: string | null;
+  memberCount?: number;
+  memberLimit?: number | null;
+  hasLeader?: boolean;
+  canApplyLeader?: boolean;
   claimStatus: 'claimed' | 'unclaimed' | string;
   claimedAt?: string | null;
   members: TeacherTeamMemberDrilldown[];
@@ -439,6 +474,8 @@ export type TeacherStatusUser = NonNullable<Status['user']> & {
 export type ExtendedStatus = Omit<Status, 'user'> & {
   user: TeacherStatusUser | null;
   adminAuthenticated?: boolean;
+  identity?: AccountIdentityView | null;
+  deletion?: AccountDeletionStatus | null;
 };
 
 export type TeacherRegisterPayload = {
@@ -540,6 +577,7 @@ export type AdminUserRow = {
   department?: string | null;
   employeeNo?: string | null;
   schoolEmail?: string | null;
+  identity?: AccountIdentityView;
 };
 
 export type AdminUsersListResponse = {
@@ -597,10 +635,10 @@ export function formatBeijingDate(iso: string | null | undefined): string {
 }
 
 /** 北京时间精确到分钟展示（YYYY-MM-DD HH:mm）。 */
-export function formatBeijingDateTime(iso: string | null | undefined): string {
-  if (!iso) return '—';
+export function formatBeijingDateTime(iso: string | number | null | undefined): string {
+  if (iso == null || iso === '') return '—';
   const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
+  if (Number.isNaN(date.getTime())) return String(iso);
   return date.toLocaleString('zh-CN', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
@@ -609,4 +647,216 @@ export function formatBeijingDateTime(iso: string | null | undefined): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+/* ---------------- 第 49 项：实名组织、教师按班组队、通知与注销冷静期 DTO ---------------- */
+
+export type OrganizationClassOption = { id: string; name: string };
+export type OrganizationDepartmentOption = {
+  id: string;
+  name: string;
+  classes: OrganizationClassOption[];
+};
+export type OrganizationSchoolOption = {
+  id: string;
+  name: string;
+  departments: OrganizationDepartmentOption[];
+};
+export type PublicOrganizationsResponse = {
+  schools: OrganizationSchoolOption[];
+  configured: boolean;
+};
+
+export type AccountIdentityProfile = {
+  realName?: string;
+  studentNumber?: string;
+  schoolId?: string;
+  departmentId?: string;
+  classId?: string;
+  gender?: '男' | '女';
+  schoolName?: string;
+  departmentName?: string;
+  className?: string;
+};
+
+export type AccountIdentityView = {
+  role: 'student' | 'teacher' | 'admin';
+  complete: boolean;
+  required: string[];
+  missing: string[];
+  locked: string[];
+  profile: AccountIdentityProfile;
+};
+
+export type AccountDeletionStatus = {
+  status: 'pending';
+  requestedAt: number;
+  deleteAt: number;
+  remainingMs: number;
+};
+
+export type AccountDeletionBlocker = {
+  code: 'ACTIVE_TEAM_LEADER' | 'PACK_SUBMISSION_PENDING' | string;
+  teamIds?: string[];
+};
+
+export type AccountDeletionTeacherWarning = {
+  kind: 'competitions' | 'advisedTeams' | 'notices' | 'templates' | string;
+  count: number;
+};
+
+export type AccountDeletionInfoResponse = {
+  deletion: AccountDeletionStatus | null;
+  blockers: AccountDeletionBlocker[];
+  teacherWarnings: AccountDeletionTeacherWarning[];
+};
+
+export type AccountNotificationType =
+  'team_added' | 'team_removed' | 'team_moved' | 'leader_assigned' | 'leader_changed';
+
+export type AccountNotificationItem = {
+  id: string;
+  type: AccountNotificationType | string;
+  competitionId: string;
+  teamId: string;
+  message: string;
+  createdAt: number;
+  readAt: number | null;
+};
+
+export type AccountNotificationsResponse = {
+  notifications: AccountNotificationItem[];
+  unreadCount: number;
+};
+
+export type RosterStudent = {
+  userId: string;
+  username: string;
+  realName: string;
+  studentNumber: string;
+  classId: string | null;
+  className: string | null;
+  gender: '男' | '女' | string | null;
+  displayName: string;
+};
+
+export type TeacherRosterResponse = {
+  classes: OrganizationClassOption[];
+  students: RosterStudent[];
+};
+
+export type TeamSelectionInput = {
+  classId?: string;
+  studentNumbers?: string[];
+};
+
+export type TeamSelectionPreviewResponse = {
+  students: RosterStudent[];
+  notFound: string[];
+  conflicts: { studentNumber: string; code: string }[];
+};
+
+export type TeamInvitationMeta = {
+  id: string;
+  expiresAt: string;
+  maxUses: number;
+  uses: number;
+  createdAt: string;
+};
+
+export type AdminOrgNodeKind = 'school' | 'department' | 'class';
+
+export type AdminOrgNode = {
+  id: string;
+  kind: AdminOrgNodeKind;
+  parentId: string | null;
+  name: string;
+  active: boolean;
+  references: number;
+};
+
+export type AdminAccountDeletionRow = {
+  userId: string;
+  username: string;
+  status: 'pending' | 'due' | string;
+  requestedAt: number;
+  deleteAt: number;
+};
+
+export type AdminArchivedCompetitionSummary = {
+  id: string;
+  name: string;
+  description: string;
+  ownerName: string;
+  archivedAt: number | null;
+};
+
+export type AdminArchivedCompetitionDetail = {
+  competition: AdminArchivedCompetitionSummary;
+  teams: {
+    id: string;
+    name: string;
+    status: string;
+    members: TeamMember[];
+  }[];
+  notices: {
+    id: string;
+    title: string;
+    createdAt: number;
+    dueAt: number | null;
+    requirePack: boolean;
+  }[];
+  submissions: {
+    teamId: string;
+    packId: string;
+    workspaceId: string;
+    version: number;
+    status: string;
+    title: string;
+    sections: { id: string; title: string; content: string }[];
+    annotations: {
+      id: string;
+      sectionId: string | null;
+      body: string;
+      authorName: string;
+      authorRole: string;
+      createdAt: number;
+    }[];
+    createdAt: number;
+  }[];
+};
+
+/** 格式化注销冷静期剩余时间（X 天 X 小时）。 */
+export function formatCooldownRemaining(remainingMs: number | null | undefined): string {
+  const ms = Math.max(0, Number(remainingMs || 0));
+  const totalMinutes = Math.ceil(ms / 60000);
+  if (totalMinutes <= 0) return '即将到期';
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const mins = totalMinutes % 60;
+  if (days > 0) return `${days} 天 ${hours} 小时`;
+  if (hours > 0) return `${hours} 小时 ${mins} 分钟`;
+  return `${mins} 分钟`;
+}
+
+/** 将后端预检冲突码转换为可读中文。 */
+export function formatConflictCode(code: string): string {
+  switch (code) {
+    case 'ALREADY_MEMBER':
+      return '已在队伍中或学号重复';
+    case 'TEAM_FULL':
+      return '超出每队人数上限';
+    case 'MULTIPLE_TEAMS_DISABLED':
+      return '该学生已参加本比赛其他队伍（当前禁止一赛多队）';
+    case 'IDENTITY_REQUIRED':
+      return '该学生尚未补全身份资料';
+    case 'CROSS_SCHOOL':
+      return '属于其他学校，禁止跨校拉人';
+    case 'STUDENT_NOT_FOUND':
+      return '未找到对应学号';
+    case 'ACCOUNT_DELETION_PENDING':
+      return '账号处于注销冷静期';
+    default:
+      return code || '无法加入';
+  }
 }

@@ -31,6 +31,18 @@ if (dataDir === path.parse(dataDir).root || dataDir === process.cwd()) {
 
 // 只删除这里明确列出的业务表，不删除系统库或其他应用表。
 const tables = [
+  'account_cleanup_files',
+  'account_deletion_mail',
+  'account_deletions',
+  'account_notifications',
+  'competition_notice_authors',
+  'voice_note_authors',
+  'username_changes',
+  'account_identity_audits',
+  'account_identities',
+  'organization_nodes',
+  'teacher_created_teams',
+  'competition_account_rules',
   'teacher_applications',
   'team_teachers',
   'team_workspaces',

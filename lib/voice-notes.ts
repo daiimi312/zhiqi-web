@@ -269,6 +269,10 @@ async function upload(scope: Scope, actorId: string, request: Request) {
           now,
         ],
       );
+      await query('INSERT INTO voice_note_authors (note_id,user_id) VALUES (?,?)', [
+        noteId,
+        actorId,
+      ]);
       return requiredNote(scope, noteId);
     });
   } catch (error) {
@@ -462,6 +466,7 @@ async function remove(scope: Scope, actorId: string, noteId: string) {
   const filename = await writeNote(scope, actorId, async () => {
     const row = await requiredNote(scope, noteId, true);
     if (row.applied_document_id) throw applied();
+    await query('DELETE FROM voice_note_authors WHERE note_id=?', [noteId]);
     await query('DELETE FROM voice_notes WHERE id=? AND workspace_id=? AND owner_id=?', [
       noteId,
       scope.workspaceId,

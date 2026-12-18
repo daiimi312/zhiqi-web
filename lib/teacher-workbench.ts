@@ -18,6 +18,7 @@ import { readMaterialFile, readMaterialsPayload } from './remind.ts';
 import { decodeWorkspace, query, withOwner } from './store.ts';
 import { requireTeacher, TeacherAuthError } from './teacher-auth.ts';
 import type { NoticeDocument, Source, Workspace } from './types.ts';
+import { disambiguate, visibleMember } from './account-identity.ts';
 
 const advisesTeam = (alias: string) =>
   `EXISTS (SELECT 1 FROM team_teachers tt WHERE tt.team_id=${alias}.id AND tt.teacher_user_id=?)`;
@@ -161,7 +162,7 @@ async function sharedDetail(entry: SharedWorkspace, base: string) {
   const { workspace, ownerId, teamId } = entry;
   const [members, materials, submissions] = await Promise.all([
     query(
-      `SELECT m.id AS roster_id,wm.id AS workspace_member_id,m.role,m.real_name FROM team_members m
+      `SELECT m.id AS roster_id,wm.id AS workspace_member_id,m.role,m.user_id,m.real_name,m.student_number FROM team_members m
        LEFT JOIN workspace_members wm ON wm.user_id=m.user_id AND wm.workspace_id=? AND wm.owner_id=?
        WHERE m.team_id=? ORDER BY m.role,m.joined_at,m.id`,
       [workspace.id, ownerId, teamId],
@@ -171,11 +172,20 @@ async function sharedDetail(entry: SharedWorkspace, base: string) {
   ]);
   return {
     ...workspaceSummary(entry),
-    members: members.map((row) => ({
-      id: String(row.roster_id),
-      assignmentId: row.workspace_member_id == null ? null : String(row.workspace_member_id),
-      role: String(row.role),
-      name: unseal(String(row.real_name)).toString(),
+    members: disambiguate(
+      await Promise.all(
+        members.map(async (row) => ({
+          ...(await visibleMember(row)),
+          id: String(row.roster_id),
+          assignmentId: row.workspace_member_id == null ? null : String(row.workspace_member_id),
+          role: String(row.role),
+        })),
+      ),
+    ).map(({ id, assignmentId, role, displayName }) => ({
+      id,
+      assignmentId,
+      role,
+      name: displayName,
     })),
     fields: workspace.fields.map(({ id, type, label, value, date, source, confirmed }) => ({
       id,

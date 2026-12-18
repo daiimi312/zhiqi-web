@@ -40,9 +40,16 @@ import {
   MaterialUploadError,
 } from './remind.ts';
 import type { MaterialItem } from './v2-types.ts';
-import { requireTeacher } from './teacher-auth.ts';
+import { requireTeacher, teacherStatusFor } from './teacher-auth.ts';
 import { readJson } from './api-errors.ts';
 import { teamTeachers } from './team-teachers.ts';
+import {
+  accountChange,
+  AccountError,
+  annotationAuthor,
+  visibleMember,
+} from './account-identity.ts';
+import { checkSchools, leaderRequired, teamRule } from './account-teams.ts';
 
 export class P1Error extends Error {
   readonly status: number;
@@ -415,7 +422,11 @@ export async function joinClass(body: unknown, userId = currentOwnerId()) {
     })
     .strict()
     .parse(body);
-  return transaction(async () => {
+  return accountChange(async () => {
+    const [pending] = await query('SELECT user_id FROM account_deletions WHERE user_id=?', [
+      userId,
+    ]);
+    if (pending) throw new AccountError('账号处于注销冷静期', 403, 'ACCOUNT_DELETION_PENDING');
     const [invite] = await query(
       `SELECT * FROM invitations WHERE code_hash=? AND scope_type=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
       [digest(input.code), 'class'],
@@ -432,8 +443,9 @@ export async function joinClass(body: unknown, userId = currentOwnerId()) {
       userId,
     ]);
     if (existing) throw new P1Error('你已经加入该班级', 409);
-    const classRows = await query('SELECT name FROM classes WHERE id=?', [classId]);
+    const classRows = await query('SELECT name,teacher_id FROM classes WHERE id=?', [classId]);
     if (!classRows[0]) throw new P1Error('班级不存在', 404);
+    await checkSchools(String(classRows[0].teacher_id), userId);
     const id = randomUUID();
     const now = timestamp();
     const role = String(invite.role);
@@ -953,13 +965,22 @@ export async function teacherDashboardStudents(
 ) {
   if (!(await teacherCanSeeNotice(noticeId, userId)))
     throw new P1Error('通知不存在或无权访问', 404);
+  if ((await teacherStatusFor(userId)).teacherStatus === 'pending')
+    throw new AccountError('待认证教师不能查看班级名册', 403, 'FORBIDDEN');
   const { snapshot } = await loadNotice(noticeId);
   const materialId = search.get('materialId');
   const limit = Math.max(1, Math.min(100, Number(search.get('limit') || 50)));
   const cursor = search.get('cursor');
   const roster = await query(
-    "SELECT id,user_id,real_name,student_number,joined_at FROM class_members WHERE class_id=? AND role='student' ORDER BY joined_at,id",
-    [snapshot.classId],
+    `SELECT m.id,m.user_id,m.real_name,m.student_number,m.joined_at FROM class_members m
+      LEFT JOIN account_identities teacher_identity ON teacher_identity.user_id=?
+      LEFT JOIN account_identities student_identity ON student_identity.user_id=m.user_id
+      LEFT JOIN account_deletions d ON d.user_id=m.user_id
+      WHERE m.class_id=? AND m.role='student' AND d.user_id IS NULL
+      AND (teacher_identity.school_hash IS NULL OR
+        (teacher_identity.school_hash=student_identity.school_hash AND teacher_identity.department_hash=student_identity.department_hash))
+      ORDER BY m.joined_at,m.id`,
+    [userId, snapshot.classId],
   );
   const claims = await query('SELECT user_id,workspace_id FROM notice_claims WHERE notice_id=?', [
     noticeId,
@@ -1036,16 +1057,36 @@ async function listSubmittedPackSummary(workspaceId: string) {
 export async function listWorkspaceMembers(workspaceId: string, userId = currentOwnerId()) {
   const access = await workspaceAccess(workspaceId, userId);
   const rows = await query(
-    "SELECT id,user_id,role,display_name,joined_at FROM workspace_members WHERE workspace_id=? AND owner_id=? ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'leader' THEN 1 ELSE 2 END,joined_at",
+    "SELECT m.id,m.user_id,m.role,m.display_name,m.joined_at,u.username FROM workspace_members m LEFT JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.owner_id=? ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'leader' THEN 1 ELSE 2 END,m.joined_at",
     [workspaceId, access.ownerId],
   );
-  return rows.map((row) => ({
-    memberId: String(row.id),
-    userId: String(row.user_id),
-    role: String(row.role),
-    displayName: unseal(String(row.display_name)).toString(),
-    joinedAt: iso(row.joined_at),
-  }));
+  return Promise.all(
+    rows.map(async (row) => ({
+      memberId: String(row.id),
+      userId: String(row.user_id),
+      role: String(row.role),
+      displayName:
+        access.workspace.sharedWithTeam && row.username
+          ? `${(await visibleMember({ ...row, real_name: row.display_name })).realName}（@${row.username}）`
+          : row.role === 'owner' && row.username
+            ? String(row.username)
+            : unseal(String(row.display_name)).toString(),
+      username: String(row.username ?? ''),
+      joinedAt: iso(row.joined_at),
+    })),
+  );
+}
+
+async function requireTeamManager(access: WorkspaceAccess, message: string) {
+  if (access.role !== 'member') return;
+  const teamId = access.workspace.teamId;
+  if (teamId && (await teamRule(teamId))) {
+    const [leader] = await query("SELECT id FROM team_members WHERE team_id=? AND role='leader'", [
+      teamId,
+    ]);
+    if (!leader) throw leaderRequired();
+  }
+  throw new P1Error(message, 404);
 }
 
 export async function inviteWorkspaceMember(
@@ -1610,9 +1651,9 @@ export async function exportPack(
   z.object({ confirmed: z.literal(true) })
     .strict()
     .parse(body);
-  const access = await workspaceAccess(workspaceId, userId);
-  if (access.role === 'member') throw new P1Error('仅事项负责人可以导出材料包', 404);
-  return transaction(async () => {
+  return accountChange(async () => {
+    const access = await workspaceAccess(workspaceId, userId);
+    await requireTeamManager(access, '仅事项负责人可以导出材料包');
     const row = await getPackRow(workspaceId, packId, access.ownerId);
     const current = packFromRow(row);
     if (current.status !== 'draft') throw new P1Error('请先编辑为草稿状态再导出', 409);
@@ -1692,9 +1733,13 @@ export async function submitPack(
     })
     .strict()
     .parse(body);
-  const access = await workspaceAccess(workspaceId, userId);
-  if (access.role === 'member') throw new P1Error('仅事项负责人可以提交材料包审核', 404);
-  return transaction(async () => {
+  return accountChange(async () => {
+    const [pending] = await query('SELECT user_id FROM account_deletions WHERE user_id=?', [
+      userId,
+    ]);
+    if (pending) throw new AccountError('账号处于注销冷静期', 403, 'ACCOUNT_DELETION_PENDING');
+    const access = await workspaceAccess(workspaceId, userId);
+    await requireTeamManager(access, '仅事项负责人可以提交材料包审核');
     const row = await getPackRow(workspaceId, packId, access.ownerId);
     const current = packFromRow(row);
     const [exported] = await query(
@@ -1784,18 +1829,21 @@ export async function packAnnotations(
       teacher ? [...keys, ...keys] : keys,
     );
     return {
-      annotations: rows.map((item) => {
-        const data = decode<{ sectionId: string | null; body: string }>(item.body);
-        return {
-          id: String(item.id),
-          version: Number(item.version),
-          sectionId: data.sectionId,
-          authorId: String(item.author_id),
-          authorRole: String(item.author_role),
-          body: data.body,
-          createdAt: iso(item.created_at),
-        };
-      }),
+      annotations: await Promise.all(
+        rows.map(async (item) => {
+          const data = decode<{ sectionId: string | null; body: string }>(item.body);
+          return {
+            id: String(item.id),
+            version: Number(item.version),
+            sectionId: data.sectionId,
+            authorId: String(item.author_id),
+            authorName: await annotationAuthor(String(item.author_id)),
+            authorRole: String(item.author_role),
+            body: data.body,
+            createdAt: iso(item.created_at),
+          };
+        }),
+      ),
     };
   }
   const input = z
@@ -1844,6 +1892,7 @@ export async function packAnnotations(
     version,
     sectionId: input.sectionId,
     authorId: userId,
+    authorName: await annotationAuthor(userId),
     authorRole,
     body: input.body,
     createdAt: new Date(now).toISOString(),
@@ -2071,7 +2120,7 @@ export async function handleP1Request(
   }
   if (resource === 'workspaces' && id && action === 'tasks' && !itemId && method === 'POST') {
     const access = await workspaceAccess(id, userId);
-    if (access.role === 'member') throw new P1Error('事项不存在或无权生成任务', 404);
+    await requireTeamManager(access, '事项不存在或无权生成任务');
     const next = await withOwner(access.ownerId, () =>
       mutateWorkspace(id, (workspace) => {
         workspace.tasks.push(...draftTasks(workspace.fields, workspace.tasks));
@@ -2098,7 +2147,7 @@ export async function handleP1Request(
       (action === 'confirm-tasks' && !itemId && method === 'POST'))
   ) {
     const access = await workspaceAccess(id, userId);
-    if (access.role === 'member') throw new P1Error('事项不存在或无权修改日期', 404);
+    await requireTeamManager(access, '事项不存在或无权修改日期');
     const patch = action === 'fields' ? fieldPatchSchema.parse(await body()) : null;
     const next = await withOwner(access.ownerId, () =>
       mutateWorkspace(id, (workspace) => {
@@ -2138,7 +2187,7 @@ export async function handleP1Request(
   ) {
     const access = await workspaceAccess(id, userId);
     if (method === 'POST') {
-      if (access.role === 'member') throw new P1Error('只有事项负责人可以生成材料清单', 404);
+      await requireTeamManager(access, '只有事项负责人可以生成材料清单');
       z.object({})
         .strict()
         .parse(await body());

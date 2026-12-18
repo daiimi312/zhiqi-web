@@ -36,6 +36,21 @@ import {
   TeacherAuthError,
 } from './teacher-auth.ts';
 import { readJson } from './api-errors.ts';
+import { studentNameHash, memberName } from './account-schema.ts';
+import { readSiteSetting } from './site-settings.ts';
+import { deletionView } from './account-deletion.ts';
+import {
+  AccountError,
+  accountChange,
+  latestIdentity,
+  registrationDepartment,
+  registrationIdentity,
+  requireAccountActive,
+  storeIdentity,
+  studentRegistrationFields,
+  teacherOrganization,
+  teacherRegistrationFields,
+} from './account-identity.ts';
 // 与前端共用密码长度，避免页面允许提交而接口拒绝。
 import {
   PASSWORD_MIN_LENGTH,
@@ -222,7 +237,9 @@ export const loginSchema = z.object({
 });
 
 export function limitPasswordAttempts(identifier: string, teacherEntry = false) {
-  const identity = teacherEntry ? normalizeTeacherRealName(identifier) : identifier.toLowerCase();
+  const identity = teacherEntry
+    ? normalizeTeacherRealName(identifier)
+    : memberName(identifier).toLowerCase();
   return rateLimit(`login:${identity}`, 10, 300000);
 }
 
@@ -230,13 +247,14 @@ export function limitPasswordAttempts(identifier: string, teacherEntry = false) 
 export async function verifyLoginCredentials(
   { identifier, password }: z.infer<typeof loginSchema>,
   teacherEntry = false,
+  studentEntry = false,
 ) {
   const identity = identifier.toLowerCase();
   const emailHash = contactHash(z.email().safeParse(identity).success ? identity : '');
   const lock = process.env.DATABASE_URL ? ' FOR UPDATE' : '';
   const [user] = await query(
     `SELECT u.id,u.username,u.password FROM users u LEFT JOIN teacher_applications a ON a.user_id=u.id
-      WHERE u.username=? OR u.contact_hash=? OR a.school_email_hash=?
+      WHERE LOWER(u.username)=? OR u.contact_hash=? OR a.school_email_hash=?
       ORDER BY CASE WHEN u.username=? OR u.contact_hash=? THEN 0 ELSE 1 END,u.id LIMIT 1${lock}`,
     [identity, emailHash, emailHash, identity, emailHash],
   );
@@ -246,6 +264,15 @@ export async function verifyLoginCredentials(
       `SELECT u.id,u.username,u.password FROM teacher_applications a INNER JOIN users u ON u.id=a.user_id
        WHERE a.real_name_hash=? AND a.teacher_status IN ('pending','verified','rejected','expired') ORDER BY u.id${lock}`,
       [teacherRealNameHash(identifier)],
+    );
+  }
+  if (!user && studentEntry) {
+    const installation = await readSiteSetting<{ ownerId?: string }>('installation');
+    candidates = await query(
+      `SELECT u.id,u.username,u.password FROM account_identities i INNER JOIN users u ON u.id=i.user_id
+       LEFT JOIN teacher_applications a ON a.user_id=u.id
+       WHERE i.name_hash=? AND a.user_id IS NULL AND u.id<>? ORDER BY u.id${lock}`,
+      [studentNameHash(identifier), installation?.ownerId ?? ''],
     );
   }
   if (!candidates.length) await verifyPassword(password, dummyHash);
@@ -272,6 +299,8 @@ async function createUser(username: string, contact: string, password: string, v
   const id = randomUUID();
   try {
     await lockAccountEmail(contact);
+    const [existing] = await query('SELECT id FROM users WHERE LOWER(username)=?', [username]);
+    if (existing) throw new AuthError('用户名或联系方式已被注册', 409);
     // 参数 password 已由上层计算为哈希，邮箱另外保存查询摘要和加密内容。
     await query(
       'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password,created_at) VALUES (?,?,?,?,?,?,?)',
@@ -314,25 +343,31 @@ async function consumeChallenge(
 
 export async function applyForTeacher(request: Request, userId: string) {
   await expirePendingTeachers(Date.now(), userId);
-  const input = teacherApplicationInput.parse(await readJson(request));
+  const body = await readJson(request);
+  const selected = registrationIdentity(body, teacherRegistrationFields, latestIdentity(request));
+  const organization = selected && teacherOrganization.parse(selected);
+  const input = teacherApplicationInput.parse(body);
   const schoolEmail = requireSchoolEmail(normalizeEmail(input.contact));
   await rateLimit(`verify:${input.challengeId}`, 5, 600000);
-  return transaction(async () => {
+  return accountChange(async () => {
+    await requireAccountActive(userId);
     const [account] = await query(
       `SELECT id FROM users WHERE id=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
       [userId],
     );
     if (!account) throw new AuthError();
-    return saveTeacherApplication(
+    const application = await saveTeacherApplication(
       userId,
       {
         schoolEmail,
         realName: input.realName,
-        department: input.department,
+        department: organization ? await registrationDepartment(organization) : input.department!,
         employeeNo: input.employeeNo,
       },
       () => consumeChallenge(input.challengeId, input.code, schoolEmail, 'teacher-register'),
     );
+    if (organization) await storeIdentity(userId, organization);
+    return application;
   });
 }
 /**
@@ -415,15 +450,21 @@ export async function handleAuth(request: Request, action: string) {
     const teacherEntry = credentials.role === 'teacher';
     await limitPasswordAttempts(credentials.identifier, teacherEntry);
     const result = await transaction(async () => {
-      const user = await verifyLoginCredentials(credentials, teacherEntry);
+      const user = await verifyLoginCredentials(credentials, teacherEntry, !teacherEntry);
+      const deletion = await deletionView(user.id);
+      if (deletion && !deletion.remainingMs) throw new AuthError('账号或密码不正确');
       await expirePendingTeachers(Date.now(), user.id);
       await revokeAdminBrowserSession(request);
       return {
         username: user.username,
+        deletion,
         cookie: await createUserSession(user.id, request),
       };
     });
-    const response = reply({ username: result.username }, result.cookie);
+    const response = reply(
+      { username: result.username, ...(result.deletion ? { deletion: result.deletion } : {}) },
+      result.cookie,
+    );
     if (browserSessionToken(request, 'zhiqi_admin'))
       response.headers.append('Set-Cookie', sessionCookie(request, 'zhiqi_admin', '', 0));
     return response;
@@ -444,7 +485,8 @@ export async function handleAuth(request: Request, action: string) {
     // 先在事务外计算新哈希，减少数据库行锁占用时间。
     const hashed = await hashPassword(input.password);
     // 验证原密码、更新哈希和撤销旧会话必须同时成功。
-    const cookie = await transaction(async () => {
+    const cookie = await accountChange(async () => {
+      await requireAccountActive(user.id);
       // 账号 ID 来自已经验证的会话，不从客户端请求体取值。
       const [stored] = await query(
         `SELECT password FROM users WHERE id=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
@@ -500,7 +542,10 @@ export async function handleAuth(request: Request, action: string) {
     // 使用密码学随机数生成六位验证码。
     const code = String(randomInt(100000, 1000000));
     // 找回流程只向已注册邮箱发信，注册流程允许验证新邮箱。
-    const [user] = await query('SELECT id FROM users WHERE contact_hash=?', [contactHash(contact)]);
+    const [user] = await query(
+      'SELECT u.id FROM users u LEFT JOIN account_deletions d ON d.user_id=u.id WHERE u.contact_hash=? AND d.user_id IS NULL',
+      [contactHash(contact)],
+    );
     if (input.purpose !== 'recover' || user) {
       // 验证码绑定邮箱、用途和挑战 ID，有效期十分钟，只保存摘要。
       await query(
@@ -534,21 +579,24 @@ export async function handleAuth(request: Request, action: string) {
   }
   if (action === 'register-teacher') {
     const input = teacherApplicationInput
-      .extend({ username: usernameSchema, password: passwordSchema })
+      .safeExtend({ username: usernameSchema, password: passwordSchema })
       .parse(body);
+    const selected = registrationIdentity(body, teacherRegistrationFields, latestIdentity(request));
+    const organization = selected && teacherOrganization.parse(selected);
     const schoolEmail = requireSchoolEmail(normalizeEmail(input.contact));
     if (await installationRequired()) throw new AuthError('请先完成网站初始化', 409);
     await rateLimit(`verify:${input.challengeId}`, 5, 600000);
     const password = await hashPassword(input.password);
-    const result = await transaction(async () => {
+    const result = await accountChange(async () => {
       await consumeChallenge(input.challengeId, input.code, schoolEmail, 'teacher-register');
       const user = await createUser(input.username, schoolEmail, password, true);
       const application = await saveTeacherApplication(user.id, {
         schoolEmail,
         realName: input.realName,
-        department: input.department,
+        department: organization ? await registrationDepartment(organization) : input.department!,
         employeeNo: input.employeeNo,
       });
+      if (organization) await storeIdentity(user.id, organization);
       return {
         username: user.username,
         ...application,
@@ -578,13 +626,19 @@ export async function handleAuth(request: Request, action: string) {
     action !== 'recover-username' ? await hashPassword(passwordSchema.parse(input.password)) : '';
   // 只有注册可以提交新用户名，找回流程从数据库读取原用户名。
   const username = action === 'register' ? usernameSchema.parse(input.username) : '';
+  const identity =
+    action === 'register'
+      ? registrationIdentity(body, studentRegistrationFields, latestIdentity(request))
+      : null;
   // 即使已经取得邮箱验证码，也不能绕过首次部署密钥创建首个账号。
   if (action === 'register' && (await installationRequired()))
     throw new AuthError('请先完成网站初始化', 409);
   if (action === 'register' && !(await deliveryConfigured()).email && unverifiedRegistration()) {
     // 邮件暂未开通时允许基础注册，但不把联系方式标为已验证；找回流程仍必须验证。
     // 开发环境创建的账号保留未验证标记。
-    const user = await transaction(() => createUser(username, contact, hashed, false));
+    if (identity)
+      throw new AccountError('邮箱验证码服务尚未开通，请联系管理员', 503, 'EMAIL_UNAVAILABLE');
+    const user = await accountChange(() => createUser(username, contact, hashed, false));
     // 注册成功后签发会话，但不赋予已验证邮箱状态。
     return reply({ username: user.username }, await createUserSession(user.id, request));
   }
@@ -595,10 +649,14 @@ export async function handleAuth(request: Request, action: string) {
   // 注册验证码不能用于找回账号，找回验证码也不能用于注册。
   const purpose = action === 'register' ? 'register' : 'recover';
   // 消费验证码与账号变更在同一事务内完成，失败时一起回滚。
-  const result = await transaction(async () => {
+  const result = await accountChange(async () => {
     await consumeChallenge(input.challengeId!, input.code!, contact, purpose);
     // 注册分支创建已验证邮箱的账号，仍不生成示例事项。
-    if (action === 'register') return createUser(username, contact, hashed, true);
+    if (action === 'register') {
+      const user = await createUser(username, contact, hashed, true);
+      if (identity) await storeIdentity(user.id, identity);
+      return user;
+    }
     // 找回操作只查询刚刚完成邮箱验证的账号。
     const [user] = await query(
       `SELECT id,username FROM users WHERE contact_hash=?${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
@@ -606,6 +664,7 @@ export async function handleAuth(request: Request, action: string) {
     );
     // 账号已删除等情况统一视为本次验证不可用。
     if (!user) throw new AuthError('验证码不正确或已过期', 400);
+    if (await deletionView(String(user.id))) throw new AuthError('验证码不正确或已过期', 400);
     // 本次验证证明邮箱归属，可以更新账号的邮箱验证状态。
     await query('UPDATE users SET contact_verified=1 WHERE id=?', [String(user.id)]);
     if (action === 'reset-password') {

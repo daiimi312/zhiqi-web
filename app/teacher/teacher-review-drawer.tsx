@@ -218,8 +218,9 @@ export default function TeacherReviewDrawer({ target, onClose, onAnnotated }: Pr
                         <div key={ann.id} className="pack-annotation-item">
                           <div className="pack-annotation-meta">
                             <span className="pill-soft">
-                              {ann.authorRole === 'teacher' ? '教师批注' : '队伍回复'} · v
-                              {ann.version}
+                              {(ann as PackAnnotation & { authorName?: string }).authorName ||
+                                (ann.authorRole === 'teacher' ? '教师批注' : '队伍回复')}{' '}
+                              · v{ann.version}
                             </span>
                             {secTitle && <span className="pill-soft">章节：{secTitle}</span>}
                             <span className="subtle-note">{formatTime(ann.createdAt)}</span>

@@ -68,6 +68,17 @@ import { handleTeacherWorkspaceRequest } from '@/lib/teacher-workbench';
 import { handleAdminApi } from '@/lib/admin-api';
 import { currentAdminSession } from '@/lib/admin-session';
 import { readJson, unexpectedApiError } from '@/lib/api-errors';
+import { handleAccountApi } from '@/lib/account-api';
+import { deletionView, lazyDeletionSweep } from '@/lib/account-deletion';
+import {
+  AccountError,
+  accountErrorResponse,
+  identityView,
+  publicOrganizations,
+  requireAccountActive,
+  requireCompleteIdentity,
+} from '@/lib/account-identity';
+import { handleAccountTeams, leaderRequired } from '@/lib/account-teams';
 
 // 接口依赖文件系统、数据库和系统解析工具，必须运行在 Node.js 环境。
 export const runtime = 'nodejs';
@@ -114,6 +125,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     const [resource, id, action, itemId] = parts;
     // 同一路径根据 HTTP 方法区分读取、创建、修改和删除。
     const method = request.method;
+    lazyDeletionSweep();
     // 写操作额外核对来源，减少其他站点借用登录 Cookie 发起修改。
     if (method !== 'GET') {
       // 读取浏览器请求来源，和当前 Host 比较。
@@ -127,11 +139,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
         }
       }
     }
-    // 注册或登录前也能了解数据处理方式；该接口不提供任何用户资料或配置秘密。
-    if (resource === 'privacy' && parts.length === 1) {
-      if (method !== 'GET') return json({ error: '请求方法不支持' }, 405);
-      return json(privacyInfo(await savedModel()));
-    }
+    if (resource === 'organizations' && parts.length === 1 && method === 'GET')
+      return json(await publicOrganizations());
     // 注册或登录前也能了解数据处理方式；该接口不提供任何用户资料或配置秘密。
     if (resource === 'privacy' && parts.length === 1) {
       if (method !== 'GET') return json({ error: '请求方法不支持' }, 405);
@@ -141,6 +150,14 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     if (resource === 'status' && method === 'GET') {
       // 身份仅从有效会话读取，不能采信客户端指定的用户 ID。
       const user = await currentUser(request);
+      const deletion = user ? await deletionView(user.id) : null;
+      if (deletion)
+        return json({
+          auth: false,
+          adminAuthenticated: false,
+          user: { id: user!.id, username: user!.username },
+          deletion,
+        });
       const setupRequired = await installationRequired();
       // 首次访问由网站运行账号生成本地密钥，公开响应中不包含密钥内容。
       if (setupRequired) await installationToken();
@@ -154,6 +171,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
               ...(await teacherStatusFor(user.id)),
             }
           : null,
+        identity: user ? await identityView(user.id) : null,
+        deletion: null,
         setupRequired,
         delivery: await deliveryConfigured(),
         unverifiedRegistration: unverifiedRegistration(),
@@ -172,10 +191,16 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     const user = await currentUser(request);
     // 未登录时立即停止，不进入任何事项、文件或个人资料查询。
     if (!user) throw new AuthError();
+    const accountResponse = await handleAccountApi(request, parts, user.id);
+    if (accountResponse) return accountResponse;
+    await requireAccountActive(user.id);
     if (resource === 'teacher' && id === 'apply' && parts.length === 2 && method === 'POST')
       return json(await applyForTeacher(request, user.id));
+    await requireCompleteIdentity(request, user.id);
     // 后续事项、文件、索引和问答均在该用户范围内读取。
     const execute = async () => {
+      const teamResponse = await handleAccountTeams(request, parts, user.id);
+      if (teamResponse) return teamResponse;
       const teacherResponse = await handleTeacherWorkspaceRequest(request, parts, user.id);
       if (teacherResponse) return teacherResponse;
       const competitionResponse = await handleCompetitionRequest(request, parts, user.id);
@@ -232,7 +257,14 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
                   lock,
                 [body.teamId, user.id],
               );
-              if (!team) throw new P1Error('队伍不存在或无权访问', 404);
+              if (!team) {
+                const [member] = await query(
+                  "SELECT m.id FROM team_members m INNER JOIN teams t ON t.id=m.team_id WHERE m.team_id=? AND m.user_id=? AND t.dissolved_at IS NULL AND NOT EXISTS(SELECT 1 FROM team_members leader WHERE leader.team_id=m.team_id AND leader.role='leader')",
+                  [body.teamId, user.id],
+                );
+                if (member) throw leaderRequired();
+                throw new P1Error('队伍不存在或无权访问', 404);
+              }
             }
             await saveWorkspace(workspace, body.teamId);
             await insertChunks(workspace.id, workspace.documents.flatMap(splitChunks));
@@ -573,6 +605,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     // 同一请求同时固定账号归属与模型配置，二者都不能使用全局可变状态。
     return await withModel(await savedModel(), () => withOwner(user.id, execute));
   } catch (error) {
+    if (error instanceof AccountError) return accountErrorResponse(error);
     if (error instanceof MaterialUploadError) return json({ error: error.message }, error.status);
     if (error instanceof VoiceNoteError)
       return json({ error: error.message, code: error.code }, error.status);
@@ -590,7 +623,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       return json({ error: error.message }, error.status);
     // 字段校验失败只提示输入格式，不泄露内部校验对象。
     if (error instanceof z.ZodError)
-      return json({ error: '输入格式有误，请检查内容长度和必填项' }, 400);
+      return json({ error: '输入格式有误，请检查内容长度和必填项', code: 'INVALID_INPUT' }, 400);
     return unexpectedApiError(request, error);
   }
 }

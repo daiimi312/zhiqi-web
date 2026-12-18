@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRightLeft,
+  Bell,
   BookOpenCheck,
   CheckCircle2,
   Copy,
@@ -21,12 +22,15 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AccountIdentityView,
+  AccountNotificationItem,
   CompetitionNoticeItem,
   CompetitionNoticeTeamState,
   InvitationCode,
   MyCompetitionSummary,
   P1Workspace,
   TeamDetail,
+  TeamInvitationMeta,
   TeamSummary,
 } from './v2-types';
 
@@ -34,6 +38,10 @@ type Mode = 'competitions' | 'teams';
 
 type Props = {
   initialMode?: 'class' | 'team' | 'competitions' | 'teams';
+  initialTeamId?: string;
+  identity?: AccountIdentityView | null;
+  notifications?: AccountNotificationItem[];
+  onNotificationsChanged?: () => Promise<void>;
   onClose: () => void;
   onWorkspaceClaimed: (workspace: P1Workspace) => Promise<void>;
   onJoinedWorkspace: () => Promise<void>;
@@ -70,6 +78,10 @@ function resolveNoticeTeamState(
 
 export default function JoinDialog({
   initialMode = 'competitions',
+  initialTeamId,
+  identity,
+  notifications = [],
+  onNotificationsChanged,
   onClose,
   onWorkspaceClaimed,
   onJoinedWorkspace,
@@ -87,22 +99,26 @@ export default function JoinDialog({
 
   // 我的队伍与详情
   const [teams, setTeams] = useState<TeamSummary[]>([]);
-  const [activeTeamId, setActiveTeamId] = useState('');
+  const [activeTeamId, setActiveTeamId] = useState(initialTeamId || '');
   const [teamDetail, setTeamDetail] = useState<TeamDetail | null>(null);
   const [loadingTeams, setLoadingTeams] = useState(true);
   const [loadingTeamDetail, setLoadingTeamDetail] = useState(false);
   const [teamInvite, setTeamInvite] = useState<InvitationCode | null>(null);
+  const [teamInvitations, setTeamInvitations] = useState<TeamInvitationMeta[]>([]);
+  const [inviteHours, setInviteHours] = useState('168');
+  const [inviteMaxUses, setInviteMaxUses] = useState('10');
   const [renameTeamName, setRenameTeamName] = useState('');
   const [advisorUuid, setAdvisorUuid] = useState('');
 
-  // 表单：建队 / 入队 / 率队入赛（支持同一账号创建多支队伍）
+  // 表单：建队 / 入队 / 率队入赛（已补全账号直接复用锁定身份，无需重复填写）
+  const identityComplete = Boolean(identity?.complete && identity.role === 'student');
   const [newTeamName, setNewTeamName] = useState('');
-  const [leaderRealName, setLeaderRealName] = useState('');
-  const [leaderStudentNo, setLeaderStudentNo] = useState('');
+  const [leaderRealName, setLeaderRealName] = useState(identity?.profile?.realName || '');
+  const [leaderStudentNo, setLeaderStudentNo] = useState(identity?.profile?.studentNumber || '');
 
   const [joinTeamCode, setJoinTeamCode] = useState('');
-  const [memberRealName, setMemberRealName] = useState('');
-  const [memberStudentNo, setMemberStudentNo] = useState('');
+  const [memberRealName, setMemberRealName] = useState(identity?.profile?.realName || '');
+  const [memberStudentNo, setMemberStudentNo] = useState(identity?.profile?.studentNumber || '');
 
   const [compJoinCode, setCompJoinCode] = useState('');
   const [compJoinTeamId, setCompJoinTeamId] = useState('');
@@ -179,36 +195,65 @@ export default function JoinDialog({
     }
   }, []);
 
-  const loadTeamDetail = useCallback(async (teamId: string) => {
-    const seq = ++teamDetailSeqRef.current;
+  const loadTeamInvitations = useCallback(async (teamId: string) => {
     if (!teamId) {
-      setTeamDetail(null);
-      setLoadingTeamDetail(false);
+      setTeamInvitations([]);
       return;
     }
-    setLoadingTeamDetail(true);
-    setTeamDetail(null);
     try {
-      const res = await fetch(`/api/teams/${encodeURIComponent(teamId)}`);
-      if (seq !== teamDetailSeqRef.current) return;
+      const res = await fetch(`/api/teams/${encodeURIComponent(teamId)}/invitations`);
       if (res.ok) {
         const data = await res.json();
-        if (seq !== teamDetailSeqRef.current) return;
-        const detail = (data.team || data) as TeamDetail;
-        setTeamDetail(detail);
-        setRenameTeamName(detail.name || '');
+        setTeamInvitations(Array.isArray(data.invitations) ? data.invitations : []);
       } else {
-        setTeamDetail(null);
+        setTeamInvitations([]);
       }
     } catch {
-      if (seq !== teamDetailSeqRef.current) return;
-      setTeamDetail(null);
-    } finally {
-      if (seq === teamDetailSeqRef.current) {
-        setLoadingTeamDetail(false);
-      }
+      setTeamInvitations([]);
     }
   }, []);
+
+  const loadTeamDetail = useCallback(
+    async (teamId: string) => {
+      const seq = ++teamDetailSeqRef.current;
+      if (!teamId) {
+        setTeamDetail(null);
+        setTeamInvitations([]);
+        setLoadingTeamDetail(false);
+        return;
+      }
+      setLoadingTeamDetail(true);
+      setTeamDetail(null);
+      try {
+        const res = await fetch(`/api/teams/${encodeURIComponent(teamId)}`);
+        if (seq !== teamDetailSeqRef.current) return;
+        if (res.ok) {
+          const data = await res.json();
+          if (seq !== teamDetailSeqRef.current) return;
+          const detail = (data.team || data) as TeamDetail;
+          setTeamDetail(detail);
+          setRenameTeamName(detail.name || '');
+          if (detail.myRole === 'leader') {
+            void loadTeamInvitations(teamId);
+          } else {
+            setTeamInvitations([]);
+          }
+        } else {
+          setTeamDetail(null);
+          setTeamInvitations([]);
+        }
+      } catch {
+        if (seq !== teamDetailSeqRef.current) return;
+        setTeamDetail(null);
+        setTeamInvitations([]);
+      } finally {
+        if (seq === teamDetailSeqRef.current) {
+          setLoadingTeamDetail(false);
+        }
+      }
+    },
+    [loadTeamInvitations],
+  );
 
   const loadCompetitionNotices = useCallback(async (competitionId: string, teamId: string) => {
     const seq = ++compNoticesSeqRef.current;
@@ -363,19 +408,21 @@ export default function JoinDialog({
 
   async function handleCreateTeam(event: React.FormEvent) {
     event.preventDefault();
-    if (!newTeamName.trim() || !leaderRealName.trim() || !leaderStudentNo.trim()) return;
+    if (!newTeamName.trim()) return;
+    if (!identityComplete && (!leaderRealName.trim() || !leaderStudentNo.trim())) return;
     setBusy('正在创建参赛队伍…');
     setError('');
     setNoticeMsg('');
     try {
+      const payload: Record<string, string> = { name: newTeamName.trim() };
+      if (!identityComplete) {
+        payload.realName = leaderRealName.trim();
+        payload.studentNumber = leaderStudentNo.trim();
+      }
       const res = await fetch('/api/teams', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: newTeamName.trim(),
-          realName: leaderRealName.trim(),
-          studentNumber: leaderStudentNo.trim(),
-        }),
+        headers: { 'Content-Type': 'application/json', 'X-Zhiqi-Identity': '1' },
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '创建队伍失败');
@@ -397,19 +444,21 @@ export default function JoinDialog({
 
   async function handleJoinTeam(event: React.FormEvent) {
     event.preventDefault();
-    if (!joinTeamCode.trim() || !memberRealName.trim() || !memberStudentNo.trim()) return;
+    if (!joinTeamCode.trim()) return;
+    if (!identityComplete && (!memberRealName.trim() || !memberStudentNo.trim())) return;
     setBusy('正在凭邀请码加入队伍并同步工作区…');
     setError('');
     setNoticeMsg('');
     try {
+      const payload: Record<string, string> = { code: joinTeamCode.trim() };
+      if (!identityComplete) {
+        payload.realName = memberRealName.trim();
+        payload.studentNumber = memberStudentNo.trim();
+      }
       const res = await fetch('/api/teams/join', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code: joinTeamCode.trim(),
-          realName: memberRealName.trim(),
-          studentNumber: memberStudentNo.trim(),
-        }),
+        headers: { 'Content-Type': 'application/json', 'X-Zhiqi-Identity': '1' },
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '加入队伍失败');
@@ -417,12 +466,84 @@ export default function JoinDialog({
       await Promise.all([loadMyTeams(), loadMyCompetitions(), onJoinedWorkspace()]);
       if (data.membership?.teamId) setActiveTeamId(data.membership.teamId);
       setNoticeMsg(
-        `已加入队伍「${data.membership?.teamName || ''}」，队长的工作区通知、行动清单、重要时间与材料已自动同步到你的工作台。`,
+        `已加入队伍「${data.membership?.teamName || ''}」，队伍共享的通知、行动清单、重要时间与材料已自动同步到你的工作台。`,
       );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '加入队伍失败');
     } finally {
       setBusy('');
+    }
+  }
+
+  async function handleApplyLeader() {
+    if (!activeTeamId || !teamDetail) return;
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        `确认申请成为「${teamDetail.name}」的队长吗？成为队长后将负责领取比赛通知、管理邀请码、提交材料包与管理共享事项。`,
+      )
+    ) {
+      return;
+    }
+    setBusy('正在申请成为队长…');
+    setError('');
+    setNoticeMsg('');
+    try {
+      const res = await fetch(`/api/teams/${encodeURIComponent(activeTeamId)}/apply-leader`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Zhiqi-Identity': '1' },
+        body: JSON.stringify({ confirmed: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        await Promise.all([loadMyTeams(), loadTeamDetail(activeTeamId)]);
+        throw new Error(data.error || '申请队长失败');
+      }
+      await Promise.all([
+        loadMyTeams(),
+        loadTeamDetail(activeTeamId),
+        loadMyCompetitions(),
+        onJoinedWorkspace(),
+        onNotificationsChanged?.(),
+      ]);
+      setNoticeMsg(`你已成为「${teamDetail.name}」的队长！`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '申请队长失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function handleRevokeInvitation(invitationId: string) {
+    if (!activeTeamId) return;
+    setBusy('正在吊销邀请码…');
+    setError('');
+    try {
+      const res = await fetch(
+        `/api/teams/${encodeURIComponent(activeTeamId)}/invitations/${encodeURIComponent(invitationId)}`,
+        { method: 'DELETE' },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '吊销邀请码失败');
+      await loadTeamInvitations(activeTeamId);
+      setNoticeMsg('已吊销该队伍邀请码。');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '吊销邀请码失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function handleMarkNotificationsRead(ids?: string[]) {
+    try {
+      await fetch('/api/account/notifications/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(ids ? { ids } : {}),
+      });
+      await onNotificationsChanged?.();
+    } catch {
+      /* 忽略已读上报失败 */
     }
   }
 
@@ -481,17 +602,20 @@ export default function JoinDialog({
 
   async function handleGenerateTeamInvite() {
     if (!activeTeamId) return;
+    const hours = Math.max(1, Math.min(720, Number.parseInt(inviteHours, 10) || 168));
+    const maxUses = Math.max(1, Math.min(100, Number.parseInt(inviteMaxUses, 10) || 10));
     setBusy('正在生成队员入队码…');
     setError('');
     try {
       const res = await fetch(`/api/teams/${encodeURIComponent(activeTeamId)}/invitations`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ expiresInHours: 168, maxUses: 10 }),
+        body: JSON.stringify({ expiresInHours: hours, maxUses }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '生成队员入队码失败');
       setTeamInvite(data.invitation as InvitationCode);
+      await loadTeamInvitations(activeTeamId);
       setNoticeMsg(
         '已生成队员入队码，请发给队友在「我的队伍」凭码加入，加入后将自动同步队伍工作区。',
       );
@@ -655,6 +779,15 @@ export default function JoinDialog({
   }
 
   const teamTeachers = teamDetail?.teachers || [];
+  const unreadNotifications = notifications.filter((item) => !item.readAt);
+  const activeCompTeam = useMemo(
+    () => (activeComp ? teams.find((t) => t.id === activeComp.teamId) || null : null),
+    [activeComp, teams],
+  );
+  const activeTeamLeader =
+    teamDetail?.leader || teamDetail?.members.find((m) => m.role === 'leader') || null;
+  const activeTeamHasLeader =
+    teamDetail?.hasLeader !== undefined ? teamDetail.hasLeader : Boolean(activeTeamLeader);
 
   return (
     <div
@@ -710,6 +843,53 @@ export default function JoinDialog({
             <Users size={14} /> 我的队伍（{teams.length}）
           </button>
         </div>
+
+        {unreadNotifications.length > 0 && (
+          <div className="account-notif-banner" role="region" aria-label="队伍与队长通知">
+            <div className="account-notif-head">
+              <strong>
+                <Bell size={14} />
+                未读队伍与队长通知（{unreadNotifications.length}）
+              </strong>
+              <button
+                type="button"
+                className="button secondary small"
+                onClick={() => void handleMarkNotificationsRead()}
+              >
+                全部标为已读
+              </button>
+            </div>
+            <ul className="account-notif-list">
+              {unreadNotifications.slice(0, 5).map((item) => (
+                <li key={item.id}>
+                  <span>{item.message}</span>
+                  <div className="account-notif-actions">
+                    {item.teamId && (
+                      <button
+                        type="button"
+                        className="button primary small"
+                        onClick={() => {
+                          setMode('teams');
+                          setActiveTeamId(item.teamId);
+                          void handleMarkNotificationsRead([item.id]);
+                        }}
+                      >
+                        查看队伍
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() => void handleMarkNotificationsRead([item.id])}
+                    >
+                      已读
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="alert error">
@@ -801,6 +981,19 @@ export default function JoinDialog({
                                   <BookOpenCheck size={13} />
                                   队长领取通知
                                 </button>
+                              ) : activeCompTeam && activeCompTeam.hasLeader === false ? (
+                                <button
+                                  type="button"
+                                  className="button secondary small"
+                                  disabled={!!busy}
+                                  onClick={() => {
+                                    setMode('teams');
+                                    setActiveTeamId(activeCompTeam.id);
+                                  }}
+                                >
+                                  <Crown size={13} />
+                                  暂无队长，去申请队长
+                                </button>
                               ) : (
                                 <span className="pill-soft">待队长领取</span>
                               )}
@@ -881,7 +1074,14 @@ export default function JoinDialog({
                         className={`filter-pill ${t.id === activeTeamId ? 'active' : ''}`}
                         onClick={() => setActiveTeamId(t.id)}
                       >
-                        {t.name}（{t.myRole === 'leader' ? '队长' : '队员'} · {t.memberCount}人）
+                        {t.name}（
+                        {t.hasLeader === false
+                          ? '暂无队长'
+                          : t.myRole === 'leader'
+                            ? '我是队长'
+                            : '队员'}{' '}
+                        · {t.memberCount}
+                        {t.memberLimit ? `/${t.memberLimit}` : ''}人）
                       </button>
                     ))}
                   </div>
@@ -894,10 +1094,30 @@ export default function JoinDialog({
                         <div>
                           <strong>{teamDetail.name}</strong>
                           <span className="pill-soft">
-                            {teamDetail.myRole === 'leader' ? '我是队长' : '我是队员'}
+                            {teamDetail.myRole === 'leader'
+                              ? '你是队长'
+                              : activeTeamHasLeader && activeTeamLeader
+                                ? `队长：${activeTeamLeader.realName}`
+                                : '暂无队长'}
                           </span>
+                          {teamDetail.memberLimit && (
+                            <span className="pill-soft">
+                              {teamDetail.members.length}/{teamDetail.memberLimit} 人
+                            </span>
+                          )}
                         </div>
                         <div className="team-detail-head-actions">
+                          {!activeTeamHasLeader && teamDetail.canApplyLeader && (
+                            <button
+                              type="button"
+                              className="button primary small"
+                              disabled={!!busy}
+                              onClick={() => void handleApplyLeader()}
+                            >
+                              <Crown size={13} />
+                              申请队长
+                            </button>
+                          )}
                           {teamDetail.myRole === 'leader' ? (
                             <>
                               <button
@@ -933,17 +1153,74 @@ export default function JoinDialog({
                         </div>
                       </div>
 
-                      {teamInvite && (
-                        <div className="invite-code-row">
-                          <code>{teamInvite.code}</code>
-                          <button
-                            type="button"
-                            className="button secondary small"
-                            onClick={() => void copyCode(teamInvite.code)}
-                          >
-                            <Copy size={12} />
-                            复制入队码
-                          </button>
+                      {!activeTeamHasLeader && (
+                        <div className="alert warning" role="status">
+                          <AlertCircle size={15} />
+                          <span>
+                            当前队伍暂无队长：领取比赛通知、生成入队码、提交材料包等管理操作需先申请队长；普通队员可继续查看共享事项与准备草稿。
+                          </span>
+                        </div>
+                      )}
+
+                      {teamDetail.myRole === 'leader' && (
+                        <div className="team-invite-manager">
+                          <div className="team-invite-controls">
+                            <label>
+                              有效期（小时）
+                              <input
+                                type="number"
+                                min={1}
+                                max={720}
+                                value={inviteHours}
+                                onChange={(e) => setInviteHours(e.target.value)}
+                                disabled={!!busy}
+                              />
+                            </label>
+                            <label>
+                              可用次数
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                value={inviteMaxUses}
+                                onChange={(e) => setInviteMaxUses(e.target.value)}
+                                disabled={!!busy}
+                              />
+                            </label>
+                          </div>
+                          {teamInvite && (
+                            <div className="invite-code-row">
+                              <code>{teamInvite.code}</code>
+                              <button
+                                type="button"
+                                className="button secondary small"
+                                onClick={() => void copyCode(teamInvite.code)}
+                              >
+                                <Copy size={12} />
+                                复制入队码
+                              </button>
+                            </div>
+                          )}
+                          {teamInvitations.length > 0 && (
+                            <ul className="team-invite-meta-list">
+                              {teamInvitations.map((inv) => (
+                                <li key={inv.id}>
+                                  <span>
+                                    已用 {inv.uses}/{inv.maxUses} 次 · 截止{' '}
+                                    {formatDate(inv.expiresAt)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="button secondary small"
+                                    disabled={!!busy}
+                                    onClick={() => void handleRevokeInvitation(inv.id)}
+                                  >
+                                    吊销
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </div>
                       )}
 
@@ -974,44 +1251,51 @@ export default function JoinDialog({
                         队伍成员（{teamDetail.members.length}）
                       </div>
                       <ul className="team-member-list">
-                        {teamDetail.members.map((m) => (
-                          <li key={m.id} className="team-member-row">
-                            <div>
-                              <strong>
-                                {m.realName}
-                                {m.role === 'leader' && (
-                                  <Crown size={13} className="inline-crown" />
-                                )}
-                              </strong>
-                              <small>
-                                {m.studentNumber ? `学号：${m.studentNumber} · ` : ''}
-                                {m.role === 'leader' ? '队长' : '队员'}
-                              </small>
-                            </div>
-                            {teamDetail.myRole === 'leader' && m.role !== 'leader' && (
-                              <div className="team-member-actions">
-                                <button
-                                  type="button"
-                                  className="button secondary small"
-                                  disabled={!!busy}
-                                  onClick={() => void handleTransferLeader(m.id, m.realName)}
-                                >
-                                  <ArrowRightLeft size={12} />
-                                  转让队长
-                                </button>
-                                <button
-                                  type="button"
-                                  className="button secondary small"
-                                  disabled={!!busy}
-                                  onClick={() => void handleRemoveMember(m.id, m.realName)}
-                                >
-                                  <UserMinus size={12} />
-                                  移除
-                                </button>
+                        {teamDetail.members.map((m) => {
+                          const label =
+                            m.displayName ||
+                            (m.username ? `${m.realName}（@${m.username}）` : m.realName);
+                          return (
+                            <li key={m.id} className="team-member-row">
+                              <div>
+                                <strong>
+                                  {label}
+                                  {m.role === 'leader' && (
+                                    <Crown size={13} className="inline-crown" />
+                                  )}
+                                </strong>
+                                <small>
+                                  {m.className ? `${m.className} · ` : ''}
+                                  {m.gender ? `${m.gender} · ` : ''}
+                                  {m.studentNumber ? `学号：${m.studentNumber} · ` : ''}
+                                  {m.role === 'leader' ? '队长' : '队员'}
+                                </small>
                               </div>
-                            )}
-                          </li>
-                        ))}
+                              {teamDetail.myRole === 'leader' && m.role !== 'leader' && (
+                                <div className="team-member-actions">
+                                  <button
+                                    type="button"
+                                    className="button secondary small"
+                                    disabled={!!busy}
+                                    onClick={() => void handleTransferLeader(m.id, label)}
+                                  >
+                                    <ArrowRightLeft size={12} />
+                                    转让队长
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="button secondary small"
+                                    disabled={!!busy}
+                                    onClick={() => void handleRemoveMember(m.id, label)}
+                                  >
+                                    <UserMinus size={12} />
+                                    移除
+                                  </button>
+                                </div>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ul>
 
                       {/* 指导教师区域：队长输入教师 UUID 添加，全队可见 */}
@@ -1112,28 +1396,37 @@ export default function JoinDialog({
                       required
                     />
                   </label>
-                  <label>
-                    队长真实姓名
-                    <input
-                      placeholder="仅对本比赛教师看板展示"
-                      value={leaderRealName}
-                      onChange={(e) => setLeaderRealName(e.target.value)}
-                      maxLength={120}
-                      disabled={!!busy}
-                      required
-                    />
-                  </label>
-                  <label>
-                    队长学号
-                    <input
-                      placeholder="同队学号唯一，加密保存"
-                      value={leaderStudentNo}
-                      onChange={(e) => setLeaderStudentNo(e.target.value)}
-                      maxLength={80}
-                      disabled={!!busy}
-                      required
-                    />
-                  </label>
+                  {identityComplete ? (
+                    <p className="subtle-note">
+                      将自动使用你已锁定的实名资料：{identity?.profile.realName}（学号：
+                      {identity?.profile.studentNumber}）
+                    </p>
+                  ) : (
+                    <>
+                      <label>
+                        队长真实姓名
+                        <input
+                          placeholder="仅对本比赛教师看板展示"
+                          value={leaderRealName}
+                          onChange={(e) => setLeaderRealName(e.target.value)}
+                          maxLength={120}
+                          disabled={!!busy}
+                          required
+                        />
+                      </label>
+                      <label>
+                        队长学号
+                        <input
+                          placeholder="同队学号唯一，加密保存"
+                          value={leaderStudentNo}
+                          onChange={(e) => setLeaderStudentNo(e.target.value)}
+                          maxLength={80}
+                          disabled={!!busy}
+                          required
+                        />
+                      </label>
+                    </>
+                  )}
                   <button type="submit" className="button primary" disabled={!!busy}>
                     创建队伍
                   </button>
@@ -1149,35 +1442,44 @@ export default function JoinDialog({
                   <label>
                     队员入队码
                     <input
-                      placeholder="粘贴队长发来的队伍邀请码"
+                      placeholder="粘贴队长或教师发来的队伍邀请码"
                       value={joinTeamCode}
                       onChange={(e) => setJoinTeamCode(e.target.value)}
                       disabled={!!busy}
                       required
                     />
                   </label>
-                  <label>
-                    真实姓名
-                    <input
-                      placeholder="填写本人真实姓名"
-                      value={memberRealName}
-                      onChange={(e) => setMemberRealName(e.target.value)}
-                      maxLength={120}
-                      disabled={!!busy}
-                      required
-                    />
-                  </label>
-                  <label>
-                    学号
-                    <input
-                      placeholder="填写本人学号"
-                      value={memberStudentNo}
-                      onChange={(e) => setMemberStudentNo(e.target.value)}
-                      maxLength={80}
-                      disabled={!!busy}
-                      required
-                    />
-                  </label>
+                  {identityComplete ? (
+                    <p className="subtle-note">
+                      将自动使用你已锁定的实名资料：{identity?.profile.realName}（学号：
+                      {identity?.profile.studentNumber}）
+                    </p>
+                  ) : (
+                    <>
+                      <label>
+                        真实姓名
+                        <input
+                          placeholder="填写本人真实姓名"
+                          value={memberRealName}
+                          onChange={(e) => setMemberRealName(e.target.value)}
+                          maxLength={120}
+                          disabled={!!busy}
+                          required
+                        />
+                      </label>
+                      <label>
+                        学号
+                        <input
+                          placeholder="填写本人学号"
+                          value={memberStudentNo}
+                          onChange={(e) => setMemberStudentNo(e.target.value)}
+                          maxLength={80}
+                          disabled={!!busy}
+                          required
+                        />
+                      </label>
+                    </>
+                  )}
                   <button
                     type="submit"
                     className="button secondary"

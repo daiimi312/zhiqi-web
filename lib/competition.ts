@@ -29,6 +29,31 @@ import {
   syncAdvisedCompetitions,
 } from './advised-competitions.ts';
 import { getTeacherContext, listNoticeTemplates, listTeacherNotices } from './p1.ts';
+import {
+  AccountError,
+  accountChange,
+  accountErrorResponse,
+  annotationAuthor,
+  databaseTime,
+  requireAccountActive,
+  studentTeamIdentity,
+} from './account-identity.ts';
+import {
+  archiveCompetition,
+  checkExistingTeamEntry,
+  checkSchools,
+  checkTeamEntry,
+  competitionRule,
+  legacyTeamMemberLimit,
+  leaderRequired,
+  notifyLeaderChange,
+  notifyTeamMemberRemoval,
+  removeTeacherTeam,
+  setCompetitionRule,
+  teacherManagesTeam,
+  teamMembers,
+  teamRule,
+} from './account-teams.ts';
 
 class CompetitionError extends Error {
   readonly status: number;
@@ -56,6 +81,15 @@ const noticeView = (row: Awaited<ReturnType<typeof query>>[number]) => ({
   createdAt: iso(row.created_at),
 });
 
+async function competitionNoticeAuthor(noticeId: string, competitionId: string) {
+  const [row] = await query(
+    `SELECT COALESCE(a.user_id,c.owner_id) AS author_id FROM competitions c
+    LEFT JOIN competition_notice_authors a ON a.notice_id=? WHERE c.id=?`,
+    [noticeId, competitionId],
+  );
+  return row ? annotationAuthor(String(row.author_id)) : '';
+}
+
 async function competitionAccess(id: string, userId: string) {
   const [row] = await query(
     `SELECT c.*, ac.competition_id AS advised_id, COALESCE(ac.owner_id,c.owner_id) AS manager_id FROM competitions c
@@ -79,6 +113,16 @@ async function teamRole(teamId: string, userId: string) {
   return row || null;
 }
 
+async function leaderAvailability(teamId: string, isMember: boolean) {
+  const [leader] = await query("SELECT id FROM team_members WHERE team_id=? AND role='leader'", [
+    teamId,
+  ]);
+  return {
+    hasLeader: Boolean(leader),
+    canApplyLeader: !leader && isMember && Boolean(await teamRule(teamId)),
+  };
+}
+
 async function lockTeam(teamId: string) {
   const [team] = await query(
     `SELECT id,name FROM teams WHERE id=? AND dissolved_at IS NULL${rowLock()}`,
@@ -99,7 +143,8 @@ async function activeParticipation(competitionId: string, teamId: string, userId
 }
 
 async function removeTeamMember(teamId: string, userId: string, targetId?: string) {
-  await transaction(async () => {
+  await accountChange(async () => {
+    await requireAccountActive(userId);
     await lockTeam(teamId);
     const actor = await teamRole(teamId, userId);
     if (!actor) throw new CompetitionError('队伍不存在或无权访问', 404);
@@ -113,6 +158,7 @@ async function removeTeamMember(teamId: string, userId: string, targetId?: strin
       throw new CompetitionError('队伍成员不存在', 404);
     if (target.role === 'leader') throw new CompetitionError('队长需先转让队长或解散队伍', 409);
     await query('DELETE FROM team_members WHERE id=? AND team_id=?', [String(target.id), teamId]);
+    await notifyTeamMemberRemoval(teamId, String(target.user_id), userId);
     await refreshWorkspaceRostersForTeam(teamId);
   });
 }
@@ -122,19 +168,25 @@ async function createCompetition(input: unknown, userId: string) {
     .object({
       name: z.string().trim().min(1).max(120),
       description: z.string().trim().max(2000).optional(),
+      allowMultipleTeams: z.boolean().optional(),
     })
     .strict()
     .parse(input);
   const id = randomUUID();
   const timestamp = now();
-  await query(
-    'INSERT INTO competitions (id,owner_id,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?)',
-    [id, userId, value.name, value.description || '', timestamp, timestamp],
-  );
+  await accountChange(async () => {
+    await requireAccountActive(userId);
+    await query(
+      'INSERT INTO competitions (id,owner_id,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+      [id, userId, value.name, value.description || '', timestamp, timestamp],
+    );
+    if (value.allowMultipleTeams) await setCompetitionRule(id, true);
+  });
   return {
     id,
     name: value.name,
     description: value.description || '',
+    allowMultipleTeams: value.allowMultipleTeams ?? false,
     role: 'owner',
     teamCount: 0,
     noticeCount: 0,
@@ -174,6 +226,7 @@ async function listCompetitions(userId: string) {
       id,
       name: String(row.name),
       description: String(row.description || ''),
+      allowMultipleTeams: (await competitionRule(id)).allowMultipleTeams,
       role: String(row.manager_id) === userId ? 'owner' : 'collaborator',
       ...(row.advised_id ? { automatic: true } : {}),
       teamCount: Number(teams?.n || 0),
@@ -189,15 +242,16 @@ async function createTeam(input: unknown, userId: string) {
   const value = z
     .object({
       name: z.string().trim().min(1).max(120),
-      realName: z.string().trim().min(1).max(120),
-      studentNumber: z.string().trim().min(1).max(80),
+      realName: z.string().trim().min(1).max(120).optional(),
+      studentNumber: z.string().trim().min(1).max(80).optional(),
     })
     .strict()
     .parse(input);
   const id = randomUUID();
   const memberId = randomUUID();
   const timestamp = now();
-  await transaction(async () => {
+  const identity = await accountChange(async () => {
+    const identity = await studentTeamIdentity(userId, value);
     await query(
       'INSERT INTO teams (id,name,created_by,created_at,dissolved_at) VALUES (?,?,?,?,?)',
       [id, value.name, userId, timestamp, null],
@@ -209,14 +263,15 @@ async function createTeam(input: unknown, userId: string) {
         id,
         userId,
         'leader',
-        seal(value.realName),
-        seal(value.studentNumber),
-        contactHash(value.studentNumber),
+        seal(identity.realName),
+        seal(identity.studentNumber),
+        contactHash(identity.studentNumber),
         timestamp,
       ],
     );
     await linkUnassignedWorkspaces(userId);
     await refreshWorkspaceRostersForTeam(id);
+    return identity;
   });
   return {
     team: {
@@ -229,8 +284,7 @@ async function createTeam(input: unknown, userId: string) {
     membership: {
       id: memberId,
       role: 'leader',
-      realName: value.realName,
-      studentNumber: value.studentNumber,
+      ...identity,
       joinedAt: iso(timestamp),
     },
   };
@@ -251,36 +305,27 @@ async function issueInvitation(
     .strict()
     .parse(body);
   const code = randomBytes(24).toString('base64url');
+  const id = randomUUID();
   const created = now();
   const expires = created + (opts.expiresInHours ?? 72) * 3600000;
   await query(
     'INSERT INTO invitations (id,scope_type,scope_id,role,code_hash,created_by,expires_at,max_uses,uses,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-    [
-      randomUUID(),
-      scopeType,
-      scopeId,
-      role,
-      digest(code),
-      userId,
-      expires,
-      opts.maxUses ?? 1,
-      0,
-      created,
-    ],
+    [id, scopeType, scopeId, role, digest(code), userId, expires, opts.maxUses ?? 1, 0, created],
   );
-  return { code, expiresAt: iso(expires), maxUses: opts.maxUses ?? 1 };
+  return { id, code, expiresAt: iso(expires), maxUses: opts.maxUses ?? 1 };
 }
 
 async function joinTeam(input: unknown, userId: string) {
   const value = z
     .object({
       code: z.string().min(24).max(128),
-      realName: z.string().trim().min(1).max(120),
-      studentNumber: z.string().trim().min(1).max(80),
+      realName: z.string().trim().min(1).max(120).optional(),
+      studentNumber: z.string().trim().min(1).max(80).optional(),
     })
     .strict()
     .parse(input);
-  return transaction(async () => {
+  return accountChange(async () => {
+    const identity = await studentTeamIdentity(userId, value);
     const [invite] = await query(
       `SELECT * FROM invitations WHERE code_hash=? AND scope_type='team'${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
       [digest(value.code)],
@@ -293,8 +338,8 @@ async function joinTeam(input: unknown, userId: string) {
       throw new CompetitionError('邀请码无效、过期或已用完', 409);
     const teamId = String(invite.scope_id);
     const team = await lockTeam(teamId);
-    if (await teamRole(teamId, userId)) throw new CompetitionError('你已在该队伍中', 409);
-    const numberHash = contactHash(value.studentNumber);
+    await checkTeamEntry(teamId, userId);
+    const numberHash = contactHash(identity.studentNumber);
     const [duplicate] = await query(
       'SELECT id FROM team_members WHERE team_id=? AND student_number_hash=?',
       [teamId, numberHash],
@@ -309,8 +354,8 @@ async function joinTeam(input: unknown, userId: string) {
         teamId,
         userId,
         'member',
-        seal(value.realName),
-        seal(value.studentNumber),
+        seal(identity.realName),
+        seal(identity.studentNumber),
         numberHash,
         joinedAt,
       ],
@@ -327,8 +372,7 @@ async function joinTeam(input: unknown, userId: string) {
       teamId,
       teamName: String(team.name),
       role: 'member',
-      realName: value.realName,
-      studentNumber: value.studentNumber,
+      ...identity,
       joinedAt: iso(joinedAt),
     };
   });
@@ -342,7 +386,8 @@ async function joinCompetition(input: unknown, userId: string) {
     })
     .strict()
     .parse(input);
-  return transaction(async () => {
+  return accountChange(async () => {
+    await requireAccountActive(userId);
     const [invite] = await query(
       `SELECT * FROM invitations WHERE code_hash=? AND scope_type='competition'${process.env.DATABASE_URL ? ' FOR UPDATE' : ''}`,
       [digest(value.code)],
@@ -355,7 +400,7 @@ async function joinCompetition(input: unknown, userId: string) {
       throw new CompetitionError('邀请码无效、过期或已用完', 409);
     const competitionId = String(invite.scope_id);
     const [competition] = await query(
-      'SELECT id,name,description,created_at FROM competitions WHERE id=?',
+      'SELECT id,name,description,created_at,owner_id FROM competitions WHERE id=?',
       [competitionId],
     );
     if (!competition) throw new CompetitionError('比赛不存在', 404);
@@ -364,6 +409,7 @@ async function joinCompetition(input: unknown, userId: string) {
     if (String(invite.role) === 'teacher') {
       await requireTeacher(userId);
       await requireTeacher(String(invite.created_by));
+      await checkSchools(String(competition.owner_id), userId);
       if (value.teamId) throw new CompetitionError('协作教师邀请不接受队伍 ID');
       const [existing] = await query(
         'SELECT user_id FROM competition_collaborators WHERE competition_id=? AND user_id=?',
@@ -392,6 +438,7 @@ async function joinCompetition(input: unknown, userId: string) {
       [competitionId, value.teamId],
     );
     if (existing?.status === 'active') throw new CompetitionError('该队伍已参加此比赛', 409);
+    await checkExistingTeamEntry(competitionId, String(competition.owner_id), value.teamId);
     if (!existing)
       await query(
         'INSERT INTO competition_teams (id,competition_id,team_id,status,joined_at) VALUES (?,?,?,?,?)',
@@ -519,7 +566,9 @@ async function publishCompetitionNotice(input: unknown, userId: string, fromTemp
           ? saved.tasks
           : draftTasks(source.fields, []);
   const snapshot = { ...source, title, dueAt, requirePack, tasks };
-  await transaction(async () => {
+  await accountChange(async () => {
+    await requireAccountActive(userId);
+    await competitionAccess(value.competitionId, userId);
     await query(
       'INSERT INTO competition_notices (notice_id,competition_id,title,due_at,require_pack,created_at) VALUES (?,?,?,?,?,?)',
       [
@@ -534,6 +583,10 @@ async function publishCompetitionNotice(input: unknown, userId: string, fromTemp
     await query('INSERT INTO competition_notice_bodies (notice_id,body) VALUES (?,?)', [
       id,
       seal(JSON.stringify(snapshot)),
+    ]);
+    await query('INSERT INTO competition_notice_authors (notice_id,user_id) VALUES (?,?)', [
+      id,
+      userId,
     ]);
     if (value.createTemplate)
       await query(
@@ -556,6 +609,7 @@ async function publishCompetitionNotice(input: unknown, userId: string, fromTemp
     dueAt,
     requirePack,
     createdAt: iso(createdAt),
+    authorName: await annotationAuthor(userId),
   };
 }
 
@@ -596,6 +650,7 @@ async function listCompetitionNotices(competitionId: string, userId: string, tea
       title: String(notice.title),
       dueAt: notice.due_at ? iso(notice.due_at) : null,
       requirePack: Boolean(notice.require_pack),
+      authorName: await competitionNoticeAuthor(String(notice.notice_id), competitionId),
       createdAt: iso(notice.created_at),
       ...(teamStates.length === 1 ? teamStates[0] : {}),
       teams: teamStates,
@@ -606,9 +661,17 @@ async function listCompetitionNotices(competitionId: string, userId: string, tea
 
 async function claimCompetitionNotice(noticeId: string, input: unknown, userId: string) {
   const { teamId } = z.object({ teamId: z.string().uuid() }).strict().parse(input);
-  return transaction(async () => {
+  return accountChange(async () => {
+    await requireAccountActive(userId);
     await lockTeam(teamId);
     const member = await teamRole(teamId, userId);
+    if (member && member.role !== 'leader' && (await teamRule(teamId))) {
+      const [leader] = await query(
+        "SELECT id FROM team_members WHERE team_id=? AND role='leader'",
+        [teamId],
+      );
+      if (!leader) throw leaderRequired();
+    }
     if (!member || String(member.role) !== 'leader')
       throw new CompetitionError('通知不存在或无权领取', 404);
     const [notice] = await query(
@@ -773,12 +836,13 @@ async function competitionDashboard(
     [competitionId],
   );
   const [memberCountRow] = await query(
-    'SELECT COUNT(*) AS n FROM team_members tm INNER JOIN competition_teams ct ON ct.team_id=tm.team_id WHERE ct.competition_id=? AND ct.status=?',
+    'SELECT COUNT(*) AS n, COUNT(DISTINCT tm.user_id) AS unique_students FROM team_members tm INNER JOIN competition_teams ct ON ct.team_id=tm.team_id WHERE ct.competition_id=? AND ct.status=?',
     [competitionId, 'active'],
   );
   const summary = {
     teamCount: Number(teamCountRow?.n || 0),
     memberCount: Number(memberCountRow?.n || 0),
+    uniqueStudentCount: Number(memberCountRow?.unique_students || 0),
     readCount: 0,
     readRate: 0,
     confirmedCount: 0,
@@ -883,11 +947,15 @@ async function competitionDashboard(
       id: competitionId,
       name: String(row.name),
       description: String(row.description || ''),
+      allowMultipleTeams: (await competitionRule(competitionId)).allowMultipleTeams,
     },
-    notices: notices.map((n) => ({
-      ...noticeView({ ...n, competition_id: competitionId }),
-      stats: stats.get(String(n.notice_id)),
-    })),
+    notices: await Promise.all(
+      notices.map(async (n) => ({
+        ...noticeView({ ...n, competition_id: competitionId }),
+        authorName: await competitionNoticeAuthor(String(n.notice_id), competitionId),
+        stats: stats.get(String(n.notice_id)),
+      })),
+    ),
     selectedNoticeId: selected ? String(selected.notice_id) : null,
     summary,
     materialsMatrix: [...materials.values()],
@@ -936,10 +1004,7 @@ async function competitionTeams(competitionId: string, search: URLSearchParams, 
   const teams = [];
   for (const row of rows.slice(start)) {
     const teamId = String(row.id);
-    const members = await query(
-      'SELECT id,user_id,role,real_name,student_number FROM team_members WHERE team_id=? ORDER BY role DESC,joined_at,id',
-      [teamId],
-    );
+    const members = await teamMembers(teamId);
     const leader = members.find((m) => String(m.role) === 'leader');
     const claim = noticeId
       ? (
@@ -995,18 +1060,13 @@ async function competitionTeams(competitionId: string, search: URLSearchParams, 
         ? (
             await query(
               'SELECT read_at,confirmed_at FROM team_notice_receipts WHERE notice_id=? AND team_id=? AND user_id=?',
-              [noticeId, teamId, String(member.user_id)],
+              [noticeId, teamId, member.userId],
             )
           )[0]
         : undefined;
       roster.push({
-        memberId: String(member.id),
-        userId: String(member.user_id),
-        realName: unseal(String(member.real_name)).toString(),
-        studentNumber: member.student_number
-          ? unseal(String(member.student_number)).toString()
-          : '',
-        role: String(member.role),
+        ...member,
+        studentNumber: member.studentNumber ?? '',
         readAt: receipt?.read_at ? iso(receipt.read_at) : null,
         confirmedAt: receipt?.confirmed_at ? iso(receipt.confirmed_at) : null,
       });
@@ -1029,6 +1089,9 @@ async function competitionTeams(competitionId: string, search: URLSearchParams, 
       leaderName: leaderInfo?.realName ?? '',
       leaderStudentNumber: leaderInfo?.studentNumber ?? '',
       memberCount: roster.length,
+      memberLimit: (await teamRule(teamId))?.memberLimit ?? legacyTeamMemberLimit,
+      hasLeader: Boolean(leaderInfo),
+      canApplyLeader: false,
       status: 'active',
       joinedAt: iso(row.joined_at),
       claimStatus: claim ? 'claimed' : 'unclaimed',
@@ -1140,7 +1203,7 @@ export async function handleCompetitionRequest(
         (target &&
           !(
             (resource === 'teacher' && id === 'competitions') ||
-            (resource === 'teams' && ['members', 'teachers'].includes(action)) ||
+            (resource === 'teams' && ['members', 'teachers', 'invitations'].includes(action)) ||
             (resource === 'competitions' && ['teachers', 'teams'].includes(action))
           )))
     )
@@ -1284,7 +1347,10 @@ export async function handleCompetitionRequest(
           const snapshot = decode<Awaited<ReturnType<typeof sourceSnapshot>>>(row.body);
           const documents = snapshot.documents.map(({ path: _path, ...document }) => document);
           return json({
-            notice: noticeView(notice),
+            notice: {
+              ...noticeView(notice),
+              authorName: await competitionNoticeAuthor(id, String(notice.competition_id)),
+            },
             fields: snapshot.fields,
             documents,
             tasks: snapshot.tasks,
@@ -1445,7 +1511,8 @@ export async function handleCompetitionRequest(
       const [notice] = await query('SELECT * FROM competition_notices WHERE notice_id=?', [action]);
       if (!notice) throw new CompetitionError('通知不存在或无权访问', 404);
       await competitionAccess(String(notice.competition_id), userId);
-      if (method === 'GET') return json({ notice: noticeView(notice) });
+      const authorName = await competitionNoticeAuthor(action, String(notice.competition_id));
+      if (method === 'GET') return json({ notice: { ...noticeView(notice), authorName } });
       if (method === 'PATCH') {
         const patch = publication
           .pick({ title: true, dueAt: true, requirePack: true })
@@ -1461,10 +1528,11 @@ export async function handleCompetitionRequest(
             action,
           ],
         );
-        return json({ notice: updated });
+        return json({ notice: { ...updated, authorName } });
       }
       await transaction(async () => {
         await query('DELETE FROM competition_notice_bodies WHERE notice_id=?', [action]);
+        await query('DELETE FROM competition_notice_authors WHERE notice_id=?', [action]);
         await query('DELETE FROM competition_notices WHERE notice_id=?', [action]);
       });
       return json({ deleted: true });
@@ -1552,7 +1620,10 @@ export async function handleCompetitionRequest(
     if (resource === 'competitions' && id && action === 'teams') {
       if (!target && method === 'GET') return json(await competitionTeams(id, search, userId));
       if (target && method === 'DELETE') {
-        await transaction(async () => {
+        if ((await teamRule(target))?.competitionId === id)
+          return json(await removeTeacherTeam(id, target, userId));
+        await accountChange(async () => {
+          await requireAccountActive(userId);
           await lockTeam(target);
           const membership = await teamRole(target, userId);
           if (membership?.role !== 'leader') {
@@ -1584,25 +1655,47 @@ export async function handleCompetitionRequest(
           .object({
             name: nameInput.optional(),
             description: descriptionInput.optional(),
+            allowMultipleTeams: z.boolean().optional(),
           })
           .strict()
           .parse(await body());
         if (access.automatic && input.name && input.name !== access.row.name)
           throw new CompetitionError('比赛名称由共享事项标题同步', 409);
-        await query('UPDATE competitions SET name=?,description=?,updated_at=? WHERE id=?', [
-          input.name ?? String(access.row.name),
-          input.description ?? String(access.row.description ?? ''),
-          now(),
-          id,
-        ]);
+        await accountChange(async () => {
+          await requireAccountActive(userId);
+          const current = await competitionAccess(id, userId);
+          if (input.allowMultipleTeams !== undefined)
+            await setCompetitionRule(id, input.allowMultipleTeams);
+          await query('UPDATE competitions SET name=?,description=?,updated_at=? WHERE id=?', [
+            input.name ?? String(current.row.name),
+            input.description ?? String(current.row.description ?? ''),
+            now(),
+            id,
+          ]);
+        });
         return json({
           competition: (await listCompetitions(userId)).find((item) => item.id === id),
         });
       }
       if (method === 'DELETE' && access.role === 'owner') {
-        await transaction(async () => {
-          if (access.automatic)
+        const archived = await accountChange(async () => {
+          await requireAccountActive(userId);
+          const current = await competitionAccess(id, userId);
+          if (current.role !== 'owner') throw new CompetitionError('比赛不存在或无权访问', 404);
+          if (current.automatic)
             await query('UPDATE advised_competitions SET dismissed=1 WHERE competition_id=?', [id]);
+          const [retained] = await query(
+            `SELECT ct.id FROM competition_teams ct
+            WHERE ct.competition_id=? AND (ct.status='archived'
+            OR EXISTS(SELECT 1 FROM teacher_created_teams tt WHERE tt.team_id=ct.team_id)
+            OR EXISTS(SELECT 1 FROM team_workspaces w JOIN pack_versions v ON v.workspace_id=w.workspace_id
+              WHERE w.team_id=ct.team_id AND v.state IN ('submitted','reviewed'))) LIMIT 1`,
+            [id],
+          );
+          if (retained) {
+            await archiveCompetition(id, await databaseTime());
+            return true;
+          }
           await query("UPDATE competition_teams SET status='left' WHERE competition_id=?", [id]);
           await query('DELETE FROM competition_collaborators WHERE competition_id=?', [id]);
           await query('DELETE FROM invitations WHERE scope_type=? AND scope_id=?', [
@@ -1610,8 +1703,10 @@ export async function handleCompetitionRequest(
             id,
           ]);
           await query('DELETE FROM competitions WHERE id=?', [id]);
+          await query('DELETE FROM competition_account_rules WHERE competition_id=?', [id]);
+          return false;
         });
-        return json({ deleted: true });
+        return json({ deleted: true, ...(archived ? { archived: true } : {}) });
       }
       throw new CompetitionError('接口不存在或无权访问', 404);
     }
@@ -1636,6 +1731,8 @@ export async function handleCompetitionRequest(
           name: String(row.name),
           myRole: String(row.role),
           memberCount: Number(count[0]?.n || 0),
+          memberLimit: (await teamRule(String(row.id)))?.memberLimit ?? legacyTeamMemberLimit,
+          ...(await leaderAvailability(String(row.id), true)),
           competitions: competitions.map((item) => ({
             id: String(item.id),
             name: String(item.name),
@@ -1648,18 +1745,60 @@ export async function handleCompetitionRequest(
     }
     if (resource === 'teams' && id === 'join' && method === 'POST')
       return json({ membership: await joinTeam(await body(), userId) }, 201);
-    if (resource === 'teams' && id && action === 'invitations' && method === 'POST') {
-      const membership = await teamRole(id, userId);
-      if (!membership || String(membership.role) !== 'leader')
-        throw new CompetitionError('队伍不存在或无权访问', 404);
-      return json({ invitation: await issueInvitation('team', id, userId, await body()) }, 201);
+    if (
+      resource === 'teams' &&
+      id &&
+      action === 'invitations' &&
+      ((!target && ['GET', 'POST'].includes(method)) || (target && method === 'DELETE'))
+    ) {
+      const input = method === 'POST' ? await body() : null;
+      return await accountChange(async () => {
+        await requireAccountActive(userId);
+        await lockTeam(id);
+        const membership = await teamRole(id, userId);
+        if (membership?.role !== 'leader' && !(await teacherManagesTeam(id, userId))) {
+          if (membership && (await leaderAvailability(id, true)).canApplyLeader)
+            throw leaderRequired();
+          throw new CompetitionError('队伍不存在或无权访问', 404);
+        }
+        if (method === 'POST')
+          return json({ invitation: await issueInvitation('team', id, userId, input) }, 201);
+        if (method === 'GET') {
+          const invitations = await query(
+            `SELECT id,expires_at,max_uses,uses,created_at FROM invitations
+            WHERE scope_type='team' AND scope_id=? AND expires_at>? AND uses<max_uses
+            ORDER BY created_at DESC,id LIMIT 100`,
+            [id, now()],
+          );
+          return json({
+            invitations: invitations.map((row) => ({
+              id: String(row.id),
+              expiresAt: iso(row.expires_at),
+              maxUses: Number(row.max_uses),
+              uses: Number(row.uses),
+              createdAt: iso(row.created_at),
+            })),
+          });
+        }
+        const [invitation] = await query(
+          "SELECT id FROM invitations WHERE id=? AND scope_type='team' AND scope_id=?",
+          [target, id],
+        );
+        if (!invitation) throw new CompetitionError('邀请码不存在或无权访问', 404);
+        await query("DELETE FROM invitations WHERE id=? AND scope_type='team' AND scope_id=?", [
+          target,
+          id,
+        ]);
+        return json({ revoked: true });
+      });
     }
     if (resource === 'teams' && id && action === 'transfer-leader' && method === 'POST') {
       const { memberId } = z
         .object({ memberId: z.string().uuid() })
         .strict()
         .parse(await body());
-      await transaction(async () => {
+      await accountChange(async () => {
+        await requireAccountActive(userId);
         await lockTeam(id);
         const membership = await teamRole(id, userId);
         if (membership?.role !== 'leader') throw new CompetitionError('队伍不存在或无权访问', 404);
@@ -1668,6 +1807,7 @@ export async function handleCompetitionRequest(
           id,
         ]);
         if (!next) throw new CompetitionError('队伍成员不存在', 404);
+        await requireAccountActive(String(next.user_id));
         await query("UPDATE team_members SET role='member' WHERE team_id=? AND user_id=?", [
           id,
           userId,
@@ -1678,6 +1818,7 @@ export async function handleCompetitionRequest(
         ]);
         await linkUnassignedWorkspaces(String(next.user_id));
         await refreshWorkspaceRostersForTeam(id);
+        await notifyLeaderChange(id, userId, userId, String(next.user_id));
         await query(
           "DELETE FROM invitations WHERE scope_type='team' AND scope_id=? AND created_by=?",
           [id, userId],
@@ -1693,27 +1834,24 @@ export async function handleCompetitionRequest(
         [id],
       );
       if (!team) throw new CompetitionError('队伍不存在或已解散', 404);
-      const members = await query(
-        'SELECT id,user_id,role,real_name,student_number,joined_at FROM team_members WHERE team_id=? ORDER BY joined_at,id',
-        [id],
-      );
+      const members = await teamMembers(id);
+      const leader = members.find((member) => member.role === 'leader') ?? null;
       return json({
         team: {
           id,
           name: String(team.name),
           myRole: String(mine.role),
           memberCount: members.length,
+          memberLimit: (await teamRule(id))?.memberLimit ?? legacyTeamMemberLimit,
+          leader,
+          ...(await leaderAvailability(id, true)),
           createdAt: iso(team.created_at),
           teachers: await teamTeachers(id),
           members: members.map((member) => ({
-            id: String(member.id),
-            userId: String(member.user_id),
-            role: String(member.role),
-            realName: unseal(String(member.real_name)).toString(),
-            studentNumber: member.student_number
-              ? unseal(String(member.student_number)).toString()
-              : null,
-            joinedAt: iso(member.joined_at),
+            ...member,
+            displayName: member.username
+              ? `${member.realName}（@${member.username}）`
+              : member.displayName,
           })),
         },
       });
@@ -1721,7 +1859,8 @@ export async function handleCompetitionRequest(
     if (resource === 'teams' && id && action === 'teachers' && !target && method === 'POST') {
       const input = await body();
       return json(
-        await transaction(async () => {
+        await accountChange(async () => {
+          await requireAccountActive(userId);
           await lockTeam(id);
           if ((await teamRole(id, userId))?.role !== 'leader')
             throw new CompetitionError('队伍不存在或无权管理指导教师', 404);
@@ -1731,7 +1870,8 @@ export async function handleCompetitionRequest(
       );
     }
     if (resource === 'teams' && id && action === 'teachers' && target && method === 'DELETE') {
-      await transaction(async () => {
+      await accountChange(async () => {
+        await requireAccountActive(userId);
         await lockTeam(id);
         const teacherId = target === 'me' ? userId : z.uuid().parse(target);
         if (target !== 'me' && (await teamRole(id, userId))?.role !== 'leader')
@@ -1758,6 +1898,7 @@ export async function handleCompetitionRequest(
         await lockTeam(id);
         const membership = await teamRole(id, userId);
         if (membership?.role !== 'leader') throw new CompetitionError('队伍不存在或无权访问', 404);
+        if (await teamRule(id)) throw new AccountError('教师创建的队伍不可改名', 403, 'FORBIDDEN');
         await query('UPDATE teams SET name=? WHERE id=?', [name, id]);
       });
       return json({ team: { id, name, myRole: 'leader' } });
@@ -1771,7 +1912,13 @@ export async function handleCompetitionRequest(
       return json({ left: true });
     }
     if (resource === 'teams' && id && !action && method === 'DELETE') {
-      await transaction(async () => {
+      const rule = await teamRule(id);
+      if (rule) {
+        const { archived } = await removeTeacherTeam(rule.competitionId, id, userId, true);
+        return json({ dissolved: true, archived });
+      }
+      await accountChange(async () => {
+        await requireAccountActive(userId);
         await lockTeam(id);
         const membership = await teamRole(id, userId);
         if (membership?.role !== 'leader') throw new CompetitionError('队伍不存在或无权访问', 404);
@@ -1785,6 +1932,7 @@ export async function handleCompetitionRequest(
     }
     return null;
   } catch (error) {
+    if (error instanceof AccountError) return accountErrorResponse(error);
     if (error instanceof CompetitionError || error instanceof TeacherAuthError)
       return json({ error: error.message }, error.status);
     if (error instanceof z.ZodError) return json({ error: '请求字段无效' }, 400);

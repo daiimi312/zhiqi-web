@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   AlertCircle,
   ArrowRight,
+  ArrowRightLeft,
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
@@ -27,6 +28,7 @@ import {
   Sparkles,
   Trash2,
   Trophy,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
@@ -52,6 +54,12 @@ import TeacherApplyModal from './teacher-apply-modal';
 import TeacherPassword from './teacher-password';
 import TeacherShared from './teacher-shared';
 import TeacherAssistant from './teacher-assistant';
+import TeacherRosterTeamsPanel from './teacher-roster-teams';
+import {
+  AccountDeletionCooldownScreen,
+  AccountSecurityDialog,
+  IdentityCompletionModal,
+} from '../account-identity-gate';
 
 type TeacherNavKey =
   'overview' | 'publish' | 'competitions' | 'reviews' | 'templates' | 'shared' | 'assistant';
@@ -145,6 +153,9 @@ export default function TeacherConsolePage() {
   const [workspaces, setWorkspaces] = useState<P1Workspace[]>([]);
   const [applyModalOpen, setApplyModalOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
+  const [orgConfigured, setOrgConfigured] = useState(false);
+  const [gateDeletionOpen, setGateDeletionOpen] = useState(false);
   const [sharedRevision, setSharedRevision] = useState(0);
 
   const [activeNav, setActiveNav] = useState<TeacherNavKey>('overview');
@@ -160,6 +171,7 @@ export default function TeacherConsolePage() {
   // 编辑比赛名称与描述
   const [editCompName, setEditCompName] = useState('');
   const [editCompDesc, setEditCompDesc] = useState('');
+  const [editCompAllowMultiple, setEditCompAllowMultiple] = useState(false);
   const [editingComp, setEditingComp] = useState(false);
 
   const [dashboard, setDashboard] = useState<TeacherCompetitionDashboard | null>(null);
@@ -178,6 +190,7 @@ export default function TeacherConsolePage() {
   // 比赛与邀请码表单状态
   const [newCompName, setNewCompName] = useState('');
   const [newCompDesc, setNewCompDesc] = useState('');
+  const [newCompAllowMultiple, setNewCompAllowMultiple] = useState(false);
   const [collabJoinCode, setCollabJoinCode] = useState('');
   const [inviteRole, setInviteRole] = useState<'team' | 'teacher'>('team');
   const [inviteMaxUses, setInviteMaxUses] = useState(50);
@@ -249,10 +262,24 @@ export default function TeacherConsolePage() {
     setLoading(true);
     setError('');
     try {
-      const statusRes = await fetch('/api/status');
+      const [statusRes, orgRes] = await Promise.all([
+        fetch('/api/status'),
+        fetch('/api/organizations').catch(() => null),
+      ]);
       const statusData = (await statusRes.json()) as ExtendedStatus;
+      const orgData = orgRes && orgRes.ok ? await orgRes.json().catch(() => null) : null;
+      setOrgConfigured(Boolean(orgData?.configured));
       setStatus(statusData);
+      if (statusData.deletion?.status === 'pending') return;
       if (statusData.auth || !statusData.user) return;
+      if (
+        orgData?.configured &&
+        statusData.identity &&
+        statusData.identity.required.length > 0 &&
+        !statusData.identity.complete
+      ) {
+        return;
+      }
 
       if (statusData.user.isAdmin) {
         window.location.replace('/admin');
@@ -511,6 +538,7 @@ export default function TeacherConsolePage() {
         body: JSON.stringify({
           name: newCompName.trim(),
           description: newCompDesc.trim() || undefined,
+          allowMultipleTeams: newCompAllowMultiple,
         }),
       });
       const data = await res.json();
@@ -520,6 +548,7 @@ export default function TeacherConsolePage() {
       }
       setNewCompName('');
       setNewCompDesc('');
+      setNewCompAllowMultiple(false);
       await loadInitial();
       if (data.competition?.id) {
         setSelectedCompetitionId(data.competition.id);
@@ -548,15 +577,50 @@ export default function TeacherConsolePage() {
         body: JSON.stringify({
           ...(selectedCompetition?.automatic ? {} : { name: editCompName.trim() }),
           description: editCompDesc.trim(),
+          allowMultipleTeams: editCompAllowMultiple,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '更新比赛信息失败');
       setEditingComp(false);
       await loadInitial();
-      setNoticeMsg('比赛信息已更新。');
+      setNoticeMsg('比赛信息与多队设置已更新。');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '更新比赛信息失败');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function handleTransferCompetitionOwner(userId: string, label: string) {
+    if (!selectedCompetitionId) return;
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(
+        `确定将比赛负责人移交给「${label}」吗？移交后对方成为负责人，你将转为协管教师。`,
+      )
+    ) {
+      return;
+    }
+    setBusy('正在移交比赛负责人…');
+    setError('');
+    setNoticeMsg('');
+    try {
+      const res = await fetch(
+        `/api/competitions/${encodeURIComponent(selectedCompetitionId)}/transfer-owner`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '移交负责人失败');
+      await loadInitial();
+      await loadCompetitionMeta(selectedCompetitionId);
+      setNoticeMsg(`已将比赛负责人移交给「${label}」。`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '移交负责人失败');
     } finally {
       setBusy('');
     }
@@ -844,6 +908,17 @@ export default function TeacherConsolePage() {
     );
   }
 
+  if (status?.deletion?.status === 'pending' && status.user) {
+    return (
+      <AccountDeletionCooldownScreen
+        username={status.user.username}
+        deletion={status.deletion}
+        onCanceled={loadInitial}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   if (!status || status.auth || !status.user) {
     return (
       <main className="login-page">
@@ -979,9 +1054,39 @@ export default function TeacherConsolePage() {
     );
   }
 
+  if (
+    orgConfigured &&
+    status.identity &&
+    status.identity.required.length > 0 &&
+    !status.identity.complete
+  ) {
+    return (
+      <>
+        <IdentityCompletionModal
+          username={status.user.username}
+          identity={status.identity}
+          isAdmin={status.user.isAdmin}
+          onCompleted={loadInitial}
+          onOpenDeletion={() => setGateDeletionOpen(true)}
+          onLogout={handleLogout}
+        />
+        <AccountSecurityDialog
+          open={gateDeletionOpen}
+          username={status.user.username}
+          identity={status.identity}
+          isAdmin={status.user.isAdmin}
+          initialTab="deletion"
+          onClose={() => setGateDeletionOpen(false)}
+          onUpdated={loadInitial}
+        />
+      </>
+    );
+  }
+
   const username = context?.user?.username || status.user.username;
+  const teacherRealName = status.identity?.profile?.realName || '';
   const teacherUuid = context?.user?.id || status.user.id || '';
-  const userInitial = (username || '师').slice(0, 1).toUpperCase();
+  const userInitial = (teacherRealName || username || '师').slice(0, 1).toUpperCase();
   const isPendingTeacher = teacherStatus === 'pending';
 
   function openCompetitionManagement(competitionId?: string) {
@@ -1205,14 +1310,13 @@ export default function TeacherConsolePage() {
               <div className="profile-avatar">{userInitial}</div>
               <div className="profile-identity">
                 <div className="profile-name-row">
-                  <strong>{username}</strong>
+                  <strong>{teacherRealName || username}</strong>
                   <span className="profile-role-badge">
                     {isPendingTeacher ? '待审核教师' : '教师'}
                   </span>
                 </div>
                 <span className="profile-sub">
-                  {competitions.length} 场赛事 ·{' '}
-                  {selectedCompetition?.role === 'collaborator' ? '协管教师' : '赛事负责人'}
+                  @{username} · {competitions.length} 场赛事
                 </span>
               </div>
             </div>
@@ -1236,6 +1340,15 @@ export default function TeacherConsolePage() {
               </div>
             )}
             <div className="profile-logout-row teacher-account-actions">
+              <button
+                type="button"
+                className="profile-logout-btn"
+                onClick={() => setSecurityOpen(true)}
+                disabled={!!busy}
+              >
+                <UserCog size={14} />
+                <span>账号安全</span>
+              </button>
               <button
                 type="button"
                 className="profile-logout-btn"
@@ -1479,7 +1592,12 @@ export default function TeacherConsolePage() {
                               {dashboard.summary.teamCount}
                               <small> 队</small>
                             </strong>
-                            <em>覆盖 {dashboard.summary.memberCount} 名队员</em>
+                            <em>
+                              {dashboard.summary.memberCount} 人次
+                              {typeof dashboard.summary.uniqueStudentCount === 'number'
+                                ? `（去重 ${dashboard.summary.uniqueStudentCount} 人）`
+                                : ''}
+                            </em>
                           </div>
                           <div className="teacher-kpi">
                             <span>成员已读率</span>
@@ -1698,10 +1816,13 @@ export default function TeacherConsolePage() {
                                         <div className="teacher-team-cell">
                                           <strong>{team.teamName}</strong>
                                           <span className="subtle-note">
-                                            队长：{team.leaderName || '—'}
-                                            {team.leaderStudentNumber
-                                              ? ` · ${team.leaderStudentNumber}`
-                                              : ''}
+                                            {team.hasLeader === false || !team.leaderName
+                                              ? '暂无队长'
+                                              : `队长：${team.leaderName}${
+                                                  team.leaderStudentNumber
+                                                    ? ` · ${team.leaderStudentNumber}`
+                                                    : ''
+                                                }`}
                                           </span>
                                         </div>
                                       </td>
@@ -1710,7 +1831,7 @@ export default function TeacherConsolePage() {
                                           {team.members.map((m) => (
                                             <div key={m.memberId} className="teacher-member-line">
                                               <span>
-                                                {m.realName}
+                                                {m.displayName || m.realName}
                                                 {m.studentNumber ? `(${m.studentNumber})` : ''}
                                                 {m.role === 'leader' ? '·队长' : ''}
                                               </span>
@@ -1940,6 +2061,15 @@ export default function TeacherConsolePage() {
                             maxLength={2000}
                             disabled={!!busy}
                           />
+                          <label className="account-check-row">
+                            <input
+                              type="checkbox"
+                              checked={newCompAllowMultiple}
+                              onChange={(e) => setNewCompAllowMultiple(e.target.checked)}
+                              disabled={!!busy}
+                            />
+                            <span>允许同一学生参加本比赛多支队伍（默认关闭）</span>
+                          </label>
                           <button
                             type="submit"
                             className="button primary small"
@@ -1974,6 +2104,9 @@ export default function TeacherConsolePage() {
                                     onClick={() => {
                                       setEditCompName(selectedCompetition.name);
                                       setEditCompDesc(selectedCompetition.description || '');
+                                      setEditCompAllowMultiple(
+                                        Boolean(selectedCompetition.allowMultipleTeams),
+                                      );
                                       setEditingComp(true);
                                     }}
                                   >
@@ -2018,6 +2151,18 @@ export default function TeacherConsolePage() {
                                   placeholder="赛事说明（可选）"
                                   disabled={!!busy}
                                 />
+                                <label className="account-check-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={editCompAllowMultiple}
+                                    onChange={(e) => setEditCompAllowMultiple(e.target.checked)}
+                                    disabled={!!busy}
+                                  />
+                                  <span>
+                                    允许同一学生参加本比赛多支队伍（当前：
+                                    {editCompAllowMultiple ? '已开启' : '已关闭'}）
+                                  </span>
+                                </label>
                                 <div className="teacher-template-actions">
                                   <button
                                     type="submit"
@@ -2052,20 +2197,42 @@ export default function TeacherConsolePage() {
                                     {!selectedCompetition.automatic &&
                                       selectedCompetition.role === 'owner' &&
                                       t.role !== 'owner' && (
-                                        <button
-                                          type="button"
-                                          className="icon-button"
-                                          style={{
-                                            marginLeft: 4,
-                                            width: 18,
-                                            height: 18,
-                                          }}
-                                          aria-label="移除协管教师"
-                                          disabled={!!busy}
-                                          onClick={() => void handleRemoveCollaborator(t.userId)}
-                                        >
-                                          <X size={12} />
-                                        </button>
+                                        <>
+                                          <button
+                                            type="button"
+                                            className="icon-button"
+                                            style={{
+                                              marginLeft: 4,
+                                              width: 18,
+                                              height: 18,
+                                            }}
+                                            title="移交比赛负责人"
+                                            aria-label="移交比赛负责人"
+                                            disabled={!!busy}
+                                            onClick={() =>
+                                              void handleTransferCompetitionOwner(
+                                                t.userId,
+                                                t.username || t.userId.slice(0, 8),
+                                              )
+                                            }
+                                          >
+                                            <ArrowRightLeft size={11} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="icon-button"
+                                            style={{
+                                              marginLeft: 2,
+                                              width: 18,
+                                              height: 18,
+                                            }}
+                                            aria-label="移除协管教师"
+                                            disabled={!!busy}
+                                            onClick={() => void handleRemoveCollaborator(t.userId)}
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        </>
                                       )}
                                   </span>
                                 ))
@@ -2197,59 +2364,25 @@ export default function TeacherConsolePage() {
                     </div>
 
                     {selectedCompetition && (
-                      <section className="teacher-card">
-                        <div className="teacher-card-head">
-                          <h3>
-                            <Users size={17} />
-                            已加入本比赛的参赛队伍（{teams.length}）
-                          </h3>
-                        </div>
-                        {teams.length === 0 ? (
-                          <p className="subtle-note">
-                            暂无队伍加入，请先在上方生成「队伍入赛码」发给参赛队伍队长。
-                          </p>
-                        ) : (
-                          <div className="teacher-table-wrap">
-                            <table className="teacher-table">
-                              <thead>
-                                <tr>
-                                  <th>队伍名称</th>
-                                  <th>队长（实名 · 学号）</th>
-                                  <th>队员人数</th>
-                                  <th>成员名单（白名单）</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {teams.map((team) => (
-                                  <tr key={team.teamId}>
-                                    <td>
-                                      <strong>{team.teamName}</strong>
-                                    </td>
-                                    <td>
-                                      {team.leaderName || '—'}
-                                      {team.leaderStudentNumber
-                                        ? `（${team.leaderStudentNumber}）`
-                                        : ''}
-                                    </td>
-                                    <td>{team.members.length} 人</td>
-                                    <td>
-                                      <div className="teacher-roster-inline">
-                                        {team.members.map((m) => (
-                                          <span key={m.memberId} className="pill-soft">
-                                            {m.realName}
-                                            {m.studentNumber ? ` · ${m.studentNumber}` : ''}
-                                            {m.role === 'leader' ? '（队长）' : ''}
-                                          </span>
-                                        ))}
-                                      </div>
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </section>
+                      <TeacherRosterTeamsPanel
+                        competition={selectedCompetition}
+                        teams={teams}
+                        teacherStatus={teacherStatus || 'verified'}
+                        onChanged={async () => {
+                          await loadInitial();
+                          if (selectedCompetitionId) {
+                            await Promise.all([
+                              loadCompetitionMeta(selectedCompetitionId),
+                              loadDashboardAndTeams(
+                                selectedCompetitionId,
+                                selectedNoticeId,
+                                filterMaterialKey,
+                                filterTeamScope,
+                              ),
+                            ]);
+                          }
+                        }}
+                      />
                     )}
                   </div>
                 )}
@@ -2515,6 +2648,14 @@ export default function TeacherConsolePage() {
       </div>
 
       {passwordOpen && <TeacherPassword onClose={() => setPasswordOpen(false)} />}
+      <AccountSecurityDialog
+        open={securityOpen}
+        username={username}
+        identity={status.identity}
+        isAdmin={status.user.isAdmin}
+        onClose={() => setSecurityOpen(false)}
+        onUpdated={loadInitial}
+      />
       <TeacherReviewDrawer
         target={reviewTarget}
         onClose={() => setReviewTarget(null)}

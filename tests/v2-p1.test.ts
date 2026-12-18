@@ -53,7 +53,7 @@ const {
   handleP1Request,
 } = await import('../lib/p1.ts');
 const { getMaterialsPayload, updateMaterialStatus } = await import('../lib/remind.ts');
-const { dataDir, seal, unseal } = await import('../lib/crypto.ts');
+const { contactHash, dataDir, seal, unseal } = await import('../lib/crypto.ts');
 const { mobileWorkspacePage } = await import('../lib/mobile-view.ts');
 const { handleCompetitionRequest } = await import('../lib/competition.ts');
 const { migrateLegacyClasses, completeLegacyCompetitionCutover } =
@@ -118,12 +118,27 @@ async function certifyTeacher(userId: string) {
   ]);
 }
 
+async function fixtureUser(userId: string) {
+  await query(
+    'INSERT INTO users (id,username,contact_hash,contact,password,created_at) VALUES (?,?,?,?,?,?)',
+    [
+      userId,
+      'fixture_' + userId.replaceAll('-', ''),
+      contactHash(userId),
+      seal(''),
+      'fixture',
+      Date.now(),
+    ],
+  );
+}
+
 test('competition and team invitations derive roles from stored scopes and keep roster ownership scoped', async () => {
   const teacherId = randomUUID();
   await certifyTeacher(teacherId);
   const leaderId = randomUUID();
   const memberId = randomUUID();
   const otherId = randomUUID();
+  for (const userId of [teacherId, leaderId, memberId, otherId]) await fixtureUser(userId);
   const request = (parts: string[], method: string, body?: unknown) =>
     handleCompetitionRequest(
       new Request(`http://local/api/${parts.join('/')}`, {
@@ -191,6 +206,8 @@ test('competition notices are claimed once per team and confirmations are member
   const memberId = randomUUID();
   const otherTeacher = randomUUID();
   const lateMember = randomUUID();
+  for (const userId of [teacherId, leaderId, memberId, otherTeacher, lateMember])
+    await fixtureUser(userId);
   await certifyTeacher(teacherId);
   await certifyTeacher(otherTeacher);
   const sourceWorkspace = fixtureWorkspace();
@@ -1020,6 +1037,7 @@ test('captain workspaces backfill once, share synchronized dates, and revoke onl
   const captain = randomUUID();
   const member = randomUUID();
   const otherMember = randomUUID();
+  for (const userId of [captain, member, otherMember]) await fixtureUser(userId);
   const source = fixtureWorkspace();
   const rawFile = Buffer.from('%PDF-1.4\nseparately stored original test bytes');
   source.documents[0] = {

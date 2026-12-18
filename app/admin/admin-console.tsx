@@ -4,12 +4,15 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   AlertCircle,
+  Archive,
   BookOpen,
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock3,
   Cpu,
+  Edit3,
   GraduationCap,
   KeyRound,
   LayoutDashboard,
@@ -50,8 +53,14 @@ import {
 
 const MailSettingsDialog = dynamic(() => import('../mail-settings-dialog'));
 const ModelSettingsDialog = dynamic(() => import('../model-settings-dialog'));
+import {
+  AdminDeletionsArchivesPanel,
+  AdminOrganizationsPanel,
+  AdminUserIdentityModal,
+} from './admin-account-panels';
 
-export type AdminNavKey = 'overview' | 'users' | 'teachers' | 'teams';
+export type AdminNavKey =
+  'overview' | 'organizations' | 'users' | 'teachers' | 'teams' | 'deletions';
 type TeacherFilterStatus = 'pending' | 'verified' | 'rejected' | 'expired' | 'all';
 
 const navItems: {
@@ -67,9 +76,15 @@ const navItems: {
     icon: LayoutDashboard,
   },
   {
+    key: 'organizations',
+    label: '组织架构',
+    desc: '维护学校 → 系部 → 班级三级字典（支持增改停用与引用保护）',
+    icon: Building2,
+  },
+  {
     key: 'users',
     label: '用户管理',
-    desc: '按关键词、角色与教师认证状态检索全站账号，查看并管理已申请认证的教师权限',
+    desc: '检索全站账号，展示实名/学号/学校/系部/班级/性别，支持管理员更正资料与审计',
     icon: UserCog,
   },
   {
@@ -83,6 +98,12 @@ const navItems: {
     label: '队伍管理',
     desc: '查看全站参赛队伍、队长、队员构成、指导教师与关联赛事',
     icon: Users,
+  },
+  {
+    key: 'deletions',
+    label: '注销与归档',
+    desc: '查看 72 小时冷静期待注销账号队列及教师注销/软归档比赛只读档案',
+    icon: Archive,
   },
 ];
 
@@ -128,6 +149,7 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
 
   // 用户管理
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [identityEditUser, setIdentityEditUser] = useState<AdminUserRow | null>(null);
   const [usersCursor, setUsersCursor] = useState<string | null>(null);
   const [usersLoading, setUsersLoading] = useState(false);
   const [userQuery, setUserQuery] = useState('');
@@ -899,9 +921,9 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                           <tr>
                             <th>账号 / UUID</th>
                             <th>角色 / 教师状态</th>
-                            <th>认证资料（姓名 · 院系 · 工号 · 学校邮箱）</th>
+                            <th>实名与组织资料（姓名 · 学号/工号 · 学校/系部/班级 · 性别）</th>
                             <th>注册时间（北京时间）</th>
-                            <th>权限操作</th>
+                            <th>权限与更正</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -909,6 +931,14 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                             const rowBusy = busyUserId === u.id;
                             const canRegrant =
                               u.teacherStatus === 'rejected' || u.teacherStatus === 'expired';
+                            const idProfile = u.identity?.profile;
+                            const orgPath = [
+                              idProfile?.schoolName,
+                              idProfile?.departmentName || u.department,
+                              idProfile?.className,
+                            ]
+                              .filter(Boolean)
+                              .join(' / ');
                             return (
                               <tr key={u.id}>
                                 <td>
@@ -928,53 +958,67 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                                     >
                                       {statusLabelMap[u.teacherStatus] || u.teacherStatus}
                                     </span>
+                                    {u.identity && !u.isAdmin && (
+                                      <span
+                                        className={`pill-soft ${u.identity.complete ? 'is-ok' : 'is-pending'}`}
+                                        style={{ width: 'fit-content' }}
+                                      >
+                                        {u.identity.complete ? '资料已锁' : '待补全'}
+                                      </span>
+                                    )}
                                   </div>
                                 </td>
                                 <td>
-                                  {u.realName || u.schoolEmail || u.department || u.employeeNo ? (
-                                    <div className="teacher-team-cell">
-                                      <span>
-                                        {u.realName || '—'}
-                                        {u.department ? ` · ${u.department}` : ''}
-                                        {u.employeeNo ? `（工号 ${u.employeeNo}）` : ''}
-                                      </span>
-                                      {u.schoolEmail && (
-                                        <code className="admin-email-code">{u.schoolEmail}</code>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <span className="subtle-note">—</span>
-                                  )}
+                                  <div className="teacher-team-cell">
+                                    <span>
+                                      {idProfile?.realName || u.realName || '—'}
+                                      {idProfile?.gender ? `（${idProfile.gender}）` : ''}
+                                      {idProfile?.studentNumber
+                                        ? ` · 学号 ${idProfile.studentNumber}`
+                                        : ''}
+                                      {u.employeeNo ? ` · 工号 ${u.employeeNo}` : ''}
+                                    </span>
+                                    {orgPath && <small className="subtle-note">{orgPath}</small>}
+                                    {u.schoolEmail && (
+                                      <code className="admin-email-code">{u.schoolEmail}</code>
+                                    )}
+                                  </div>
                                 </td>
                                 <td>{formatBeijingDateTime(u.createdAt)}</td>
                                 <td>
                                   {u.isAdmin ? (
                                     <span className="subtle-note">站点管理员</span>
-                                  ) : u.teacherStatus === 'none' ? (
-                                    <span className="subtle-note">未申请教师认证</span>
-                                  ) : u.teacherStatus === 'pending' ? (
+                                  ) : (
                                     <div className="admin-row-actions">
                                       <button
                                         type="button"
                                         className="button secondary small"
-                                        onClick={() => {
-                                          setTeacherFilter('pending');
-                                          setActiveNav('teachers');
-                                          if (typeof window !== 'undefined') {
-                                            window.history.replaceState(
-                                              null,
-                                              '',
-                                              '/admin?tab=teachers',
-                                            );
-                                          }
-                                        }}
+                                        disabled={rowBusy}
+                                        onClick={() => setIdentityEditUser(u)}
                                       >
-                                        <UserCheck size={13} />
-                                        去教师授权审核
+                                        <Edit3 size={12} />
+                                        更正资料
                                       </button>
-                                    </div>
-                                  ) : (
-                                    <div className="admin-row-actions">
+                                      {u.teacherStatus === 'pending' && (
+                                        <button
+                                          type="button"
+                                          className="button secondary small"
+                                          onClick={() => {
+                                            setTeacherFilter('pending');
+                                            setActiveNav('teachers');
+                                            if (typeof window !== 'undefined') {
+                                              window.history.replaceState(
+                                                null,
+                                                '',
+                                                '/admin?tab=teachers',
+                                              );
+                                            }
+                                          }}
+                                        >
+                                          <UserCheck size={13} />
+                                          去审核
+                                        </button>
+                                      )}
                                       {canRegrant && (
                                         <button
                                           type="button"
@@ -1413,9 +1457,24 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                 )}
               </section>
             )}
+
+            {activeNav === 'organizations' && <AdminOrganizationsPanel />}
+
+            {activeNav === 'deletions' && <AdminDeletionsArchivesPanel />}
           </div>
         </main>
       </div>
+
+      {identityEditUser && (
+        <AdminUserIdentityModal
+          user={identityEditUser}
+          onClose={() => setIdentityEditUser(null)}
+          onSaved={async () => {
+            await loadUsers();
+            setNoticeMsg(`已更正 @${identityEditUser.username} 的身份资料并记录审计日志。`);
+          }}
+        />
+      )}
 
       {settingsDialog === 'model' && (
         <ModelSettingsDialog onClose={() => setSettingsDialog(null)} />

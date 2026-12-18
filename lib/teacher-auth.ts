@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { contactHash, decodeStored, seal, teacherRealNameHash, unseal } from './crypto.ts';
 import { isSiteAdministrator } from './installation.ts';
 import { query, transaction } from './store.ts';
-import { readJson } from './api-errors.ts';
+import { readJson, StoredDataError } from './api-errors.ts';
 
 export class TeacherAuthError extends Error {
   readonly status: number;
@@ -85,10 +85,15 @@ export const teacherApplicationInput = z
       .regex(/^\d{6}$/),
     contact: z.string().trim().min(1).max(254),
     realName: z.string().trim().min(1).max(120),
-    department: z.string().trim().min(1).max(160),
+    department: z.string().trim().min(1).max(160).optional(),
+    schoolId: z.uuid().optional(),
+    departmentId: z.uuid().optional(),
     employeeNo: z.string().trim().min(1).max(80),
   })
-  .strict();
+  .strict()
+  .refine((input) => Boolean(input.department || (input.schoolId && input.departmentId)), {
+    message: '请选择学校和系部，或填写旧版认证所需的系部',
+  });
 
 export type TeacherStatus = 'none' | 'pending' | 'verified' | 'rejected' | 'expired';
 type StoredProfile = {
@@ -179,13 +184,22 @@ export async function saveTeacherApplication(
   verify?: () => Promise<void>,
 ) {
   const [current] = await query(
-    'SELECT teacher_status,review_deadline FROM teacher_applications WHERE user_id=?' + lock(),
+    'SELECT teacher_status,review_deadline,profile FROM teacher_applications WHERE user_id=?' +
+      lock(),
     [userId],
   );
   if (current?.teacher_status === 'verified')
     throw new TeacherAuthError('已通过教师认证，无需重复提交', 409);
   if (current?.teacher_status === 'pending' && Number(current.review_deadline) > Date.now())
     throw new TeacherAuthError('教师认证正在审核中，无需重复提交', 409);
+  if (current?.profile) {
+    try {
+      const previous = decodeStored<StoredProfile>(current.profile);
+      if (previous.realName) profile = { ...profile, realName: previous.realName };
+    } catch (error) {
+      if (!(error instanceof StoredDataError)) throw error;
+    }
+  }
   if (verify) await verify();
   const schoolEmailHash = await lockAccountEmail(profile.schoolEmail, userId);
   const now = Date.now();

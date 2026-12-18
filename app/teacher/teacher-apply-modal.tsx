@@ -10,7 +10,11 @@ import {
   Send,
   X,
 } from 'lucide-react';
-import type { TeacherApplyResult } from '../v2-types';
+import type {
+  OrganizationSchoolOption,
+  PublicOrganizationsResponse,
+  TeacherApplyResult,
+} from '../v2-types';
 
 type Props = {
   title?: string;
@@ -27,6 +31,10 @@ export default function TeacherApplyModal({
 }: Props) {
   const [realName, setRealName] = useState('');
   const [department, setDepartment] = useState('');
+  const [schoolId, setSchoolId] = useState('');
+  const [departmentId, setDepartmentId] = useState('');
+  const [orgs, setOrgs] = useState<OrganizationSchoolOption[]>([]);
+  const [orgConfigured, setOrgConfigured] = useState(false);
   const [employeeNo, setEmployeeNo] = useState('');
   const [schoolEmail, setSchoolEmail] = useState('');
   const [code, setCode] = useState('');
@@ -35,6 +43,25 @@ export default function TeacherApplyModal({
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/organizations')
+      .then((res) => res.json())
+      .then((data: PublicOrganizationsResponse) => {
+        if (!active) return;
+        setOrgs(Array.isArray(data?.schools) ? data.schools : []);
+        setOrgConfigured(Boolean(data?.configured));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const selectedSchool = orgs.find((s) => s.id === schoolId) || null;
+  const orgDepartments = selectedSchool?.departments || [];
+  const selectedDepartment = orgDepartments.find((d) => d.id === departmentId) || null;
 
   useEffect(() => {
     if (countdown <= 0) return;
@@ -79,18 +106,26 @@ export default function TeacherApplyModal({
       setError('请先向学校邮箱获取 6 位验证码。');
       return;
     }
+    if (orgConfigured && (!schoolId || !departmentId)) {
+      setError('请选择所属学校与系部。');
+      return;
+    }
     setBusy('正在提交教师认证信息…');
     try {
       const res = await fetch('/api/teacher/apply', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(orgConfigured ? { 'X-Zhiqi-Identity': '1' } : {}),
+        },
         body: JSON.stringify({
           challengeId,
           code: code.trim(),
           contact: schoolEmail.trim(),
           realName: realName.trim(),
-          department: department.trim(),
+          department: orgConfigured ? selectedDepartment?.name || '' : department.trim(),
           employeeNo: employeeNo.trim(),
+          ...(orgConfigured ? { schoolId, departmentId } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -164,17 +199,57 @@ export default function TeacherApplyModal({
             </label>
           </div>
 
-          <label className="teacher-field">
-            <span>所属院 / 系</span>
-            <input
-              placeholder="例如：计算机科学与技术学院"
-              value={department}
-              onChange={(e) => setDepartment(e.target.value)}
-              required
-              maxLength={100}
-              disabled={!!busy}
-            />
-          </label>
+          {orgConfigured ? (
+            <div className="auth-two-col">
+              <label className="teacher-field">
+                <span>所属学校</span>
+                <select
+                  value={schoolId}
+                  onChange={(e) => {
+                    setSchoolId(e.target.value);
+                    setDepartmentId('');
+                  }}
+                  required
+                  disabled={!!busy}
+                >
+                  <option value="">请选择学校</option>
+                  {orgs.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="teacher-field">
+                <span>所属系部</span>
+                <select
+                  value={departmentId}
+                  onChange={(e) => setDepartmentId(e.target.value)}
+                  required
+                  disabled={!!busy || !schoolId}
+                >
+                  <option value="">{schoolId ? '请选择系部' : '请先选学校'}</option>
+                  {orgDepartments.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          ) : (
+            <label className="teacher-field">
+              <span>所属院 / 系</span>
+              <input
+                placeholder="例如：计算机科学与技术学院"
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+                required
+                maxLength={100}
+                disabled={!!busy}
+              />
+            </label>
+          )}
 
           <label className="teacher-field">
             <span>学校邮箱</span>

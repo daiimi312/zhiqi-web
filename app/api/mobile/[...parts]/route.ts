@@ -13,6 +13,20 @@ import type { Workspace } from '@/lib/types';
 import { createImport, readImports, removeImport } from '@/lib/import-jobs';
 import { P1Error } from '@/lib/p1';
 import { readJson, unexpectedApiError } from '@/lib/api-errors';
+import {
+  AccountError,
+  accountErrorResponse,
+  requireCompleteIdentity,
+  requireAccountActive,
+} from '@/lib/account-identity';
+
+async function requireMobileBusinessUser(request: Request) {
+  const user = await currentUser(request);
+  if (!user) throw new AuthError();
+  await requireAccountActive(user.id);
+  await requireCompleteIdentity(request, user.id);
+  return user;
+}
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -25,14 +39,15 @@ const gateway = mobileGateway(async (request, context) => {
     parts.length === 4 &&
     request.method === 'GET'
   ) {
-    const user = await currentUser(request);
-    if (!user) return Response.json({ error: '请先登录' }, { status: 401 });
     try {
+      const user = await requireMobileBusinessUser(request);
       const page = Number(new URL(request.url).searchParams.get('page') || 1);
       return Response.json(await mobileWorkspacePage(parts[1], parts[3], page, user.id));
     } catch (error) {
       if (error instanceof P1Error)
         return Response.json({ error: '原文不存在' }, { status: error.status });
+      if (error instanceof AuthError)
+        return Response.json({ error: error.message }, { status: error.status });
       throw error;
     }
   }
@@ -78,8 +93,7 @@ const gateway = mobileGateway(async (request, context) => {
     Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
   try {
     if (parts.length > 4 || !parts[1]) return json({ error: '接口不存在' }, 404);
-    const user = await currentUser(request);
-    if (!user) throw new AuthError();
+    const user = await requireMobileBusinessUser(request);
     await linkUnassignedWorkspaces(user.id);
     const scope = await teamWorkspaceScope(parts[1], user.id);
     if (!canUseWorkspaceOwnerOperations(scope, user.id))
@@ -113,6 +127,7 @@ const gateway = mobileGateway(async (request, context) => {
       return json({ error: '接口不存在' }, 404);
     });
   } catch (error) {
+    if (error instanceof AccountError) return accountErrorResponse(error);
     if (error instanceof AuthError) return json({ error: error.message }, error.status);
     return unexpectedApiError(request, error);
   }
@@ -121,6 +136,7 @@ const handler: typeof gateway = async (request, context) => {
   try {
     return await gateway(request, context);
   } catch (error) {
+    if (error instanceof AccountError) return accountErrorResponse(error);
     return unexpectedApiError(request, error);
   }
 };

@@ -13,6 +13,7 @@ import {
 } from './crypto.ts';
 import { StoredDataError } from './api-errors.ts';
 import type { Workspace, Chunk, PersonalProfile } from './types.ts';
+import { accountTables, migrateAccountSchema } from './account-schema.ts';
 export { dataDir };
 // 开发热更新时保留连接池、SQLite 句柄和建表状态，避免重复建立连接。
 const globals = globalThis as unknown as {
@@ -20,7 +21,7 @@ const globals = globalThis as unknown as {
   zhiqiLocal?: DatabaseSync;
   zhiqiReady?: { version: number; promise: Promise<void> };
 };
-const schemaVersion = 8;
+const schemaVersion = 10;
 // 为当前异步事务保存专用 MySQL 连接，不与并发请求共用事务状态。
 const connection = new AsyncLocalStorage<PoolConnection>();
 // 为当前异步请求保存已登录用户 ID，后续资料查询都从这里取归属。
@@ -101,6 +102,7 @@ async function raw(
 async function init() {
   // 集中声明账号、会话、验证码、限流、事项、索引和个人条件七张表。
   const statements = [
+    ...accountTables.map((statement) => statement + (useMysql() ? ' ENGINE=InnoDB' : '')),
     'CREATE TABLE IF NOT EXISTS users (id VARCHAR(36) PRIMARY KEY, username VARCHAR(40) NOT NULL UNIQUE, contact_hash VARCHAR(64) NOT NULL UNIQUE, contact TEXT NOT NULL, contact_verified INTEGER NOT NULL DEFAULT 0, password TEXT NOT NULL, created_at BIGINT)',
     `CREATE TABLE IF NOT EXISTS teacher_applications (user_id VARCHAR(36) PRIMARY KEY, teacher_status VARCHAR(16) NOT NULL, school_email_hash VARCHAR(64) UNIQUE, real_name_hash VARCHAR(64), profile LONGTEXT, submitted_at BIGINT, review_deadline BIGINT, reviewed_at BIGINT, reviewed_by VARCHAR(36), reject_reason LONGTEXT${useMysql() ? ', INDEX teacher_expiry (teacher_status,review_deadline), INDEX teacher_review_queue (submitted_at,user_id), INDEX teacher_real_name (real_name_hash)' : ''})`,
     'CREATE TABLE IF NOT EXISTS account_email_locks (contact_hash VARCHAR(64) PRIMARY KEY)',
@@ -217,6 +219,7 @@ async function init() {
     await raw(`${insert} INTO schema_migrations (id) VALUES (?)`, [teacherMigration]);
   }
   await migrateTeacherRealNames();
+  await migrateAccountSchema(raw, useMysql());
 }
 
 async function migrateTeacherRealNames() {
@@ -281,16 +284,19 @@ export async function query(sql: string, values: (string | number | null)[] = []
   }
   // 表结构准备完成后才执行本次查询。
   await globals.zhiqiReady.promise;
+  if (!useMysql() && !sqliteTransaction.getStore()?.active) await pending;
   // 将 SQL 和参数原样交给当前数据库适配层。
   return raw(sql, values);
 }
 // 开发环境的 SQLite 使用同步连接，需要在异步回调之间串行安排事务。
 let pending = Promise.resolve();
+const sqliteTransaction = new AsyncLocalStorage<{ active: boolean }>();
 /**
  * 让回调中的查询处于同一事务内，异常时整体回滚。
  * MySQL 用独立连接与行锁；SQLite 把异步事务串行化，避免互相提交对方的写入。
  */
 export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
+  if (connection.getStore() || sqliteTransaction.getStore()?.active) return fn();
   // 先完成连接与建表初始化，再开始事务。
   await query('SELECT 1');
   if (useMysql()) {
@@ -324,18 +330,20 @@ export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
   // 等前一个本地事务结束，避免不同异步请求互相提交写入。
   await previous;
   // 立即取得 SQLite 写事务，后续读写在同一提交范围内完成。
-  local().exec('BEGIN IMMEDIATE');
+  const context = { active: true };
   try {
+    local().exec('BEGIN IMMEDIATE');
     // 等待事务回调完成，包含其所有异步步骤。
-    const result = await fn();
+    const result = await sqliteTransaction.run(context, fn);
     // 本地事务成功后提交写入。
     local().exec('COMMIT');
     return result;
   } catch (e) {
     // 本地事务失败后撤销写入。
-    local().exec('ROLLBACK');
+    if (local().isTransaction) local().exec('ROLLBACK');
     throw e;
   } finally {
+    context.active = false;
     // 释放事务队列，让下一个等待中的操作继续。
     release();
   }
@@ -398,7 +406,7 @@ export async function linkTeamWorkspace(teamId: string, workspaceId: string, lin
 
 async function defaultTeamFor(ownerId: string) {
   const [team] = await query(
-    "SELECT tm.team_id AS id FROM team_members tm INNER JOIN teams t ON t.id=tm.team_id WHERE tm.user_id=? AND tm.role='leader' AND t.dissolved_at IS NULL ORDER BY t.created_at,t.id LIMIT 1",
+    "SELECT tm.team_id AS id FROM team_members tm INNER JOIN teams t ON t.id=tm.team_id WHERE tm.user_id=? AND tm.role='leader' AND t.dissolved_at IS NULL AND NOT EXISTS(SELECT 1 FROM teacher_created_teams tt WHERE tt.team_id=t.id) ORDER BY t.created_at,t.id LIMIT 1",
     [ownerId],
   );
   return team ? String(team.id) : null;
@@ -429,7 +437,7 @@ export async function refreshTeamWorkspaceMembers(
       ])
     : [];
   const existing = await query(
-    'SELECT id,user_id,role FROM workspace_members WHERE workspace_id=?',
+    'SELECT id,user_id,role,display_name FROM workspace_members WHERE workspace_id=?',
     [workspaceId],
   );
   const expected = new Map(roster.map((row) => [String(row.user_id), row]));
@@ -455,8 +463,12 @@ export async function refreshTeamWorkspaceMembers(
           Number(row.joined_at),
         ],
       );
-    } else if (previous.role !== role) {
-      await query('UPDATE workspace_members SET role=? WHERE id=?', [role, String(previous.id)]);
+    } else if (previous.role !== role || previous.display_name !== row.real_name) {
+      await query('UPDATE workspace_members SET role=?,display_name=? WHERE id=?', [
+        role,
+        String(row.real_name),
+        String(previous.id),
+      ]);
     }
   }
 }
@@ -493,6 +505,7 @@ async function restorePersonalWorkspacesAfterDissolution(execute: typeof raw, te
   const values = teamId === undefined ? [] : [teamId];
   const ordinaryWorkspaces = `SELECT link.workspace_id FROM team_workspaces link
     INNER JOIN teams t ON t.id=link.team_id WHERE ${scope}
+    AND NOT EXISTS (SELECT 1 FROM teacher_created_teams tt WHERE tt.team_id=t.id)
     AND NOT EXISTS (SELECT 1 FROM team_notice_claims c WHERE c.workspace_id=link.workspace_id)`;
   await execute(
     `${useMysql() ? 'INSERT IGNORE' : 'INSERT OR IGNORE'}
@@ -629,6 +642,10 @@ export async function deleteWorkspace(id: string, authorize?: () => Promise<void
     await query('DELETE FROM import_jobs WHERE workspace_id=? AND owner_id=?', [id, ownerId()]);
     const recordings = await query(
       'SELECT audio_path FROM voice_notes WHERE workspace_id=? AND owner_id=?',
+      [id, ownerId()],
+    );
+    await query(
+      'DELETE FROM voice_note_authors WHERE note_id IN (SELECT id FROM voice_notes WHERE workspace_id=? AND owner_id=?)',
       [id, ownerId()],
     );
     await query('DELETE FROM voice_notes WHERE workspace_id=? AND owner_id=?', [id, ownerId()]);

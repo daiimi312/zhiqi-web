@@ -22,23 +22,48 @@ export function mobileRouteAllowed(parts: string[], method: string): boolean {
   const [resource, id, action, itemId, extra, finalId] = parts;
   if (resource === 'status' && parts.length === 1) return method === 'GET';
   if (resource === 'privacy' && parts.length === 1) return method === 'GET';
+  if (resource === 'organizations' && parts.length === 1) return method === 'GET';
+  if (resource === 'account') {
+    if (id === 'identity' && parts.length === 2) return oneOf(method, 'GET', 'PUT');
+    if (id === 'username' && parts.length === 2) return method === 'POST';
+    if (id === 'notifications' && parts.length === 2) return method === 'GET';
+    if (id === 'notifications' && action === 'read' && parts.length === 3) return method === 'POST';
+    if (id === 'deletion' && parts.length === 2) return method === 'GET';
+    return (
+      id === 'deletion' &&
+      parts.length === 3 &&
+      oneOf(action, 'code', 'apply', 'cancel') &&
+      method === 'POST'
+    );
+  }
   if (resource === 'profile' && parts.length === 1) return oneOf(method, 'GET', 'PUT');
   if (resource === 'auth' && parts.length === 2 && authActions.has(id)) return method === 'POST';
 
   if (resource === 'competitions') {
-    if (parts.length === 1) return method === 'GET';
+    if (parts.length === 1) return oneOf(method, 'GET', 'POST');
     if (id === 'mine' && parts.length === 2) return method === 'GET';
     if (id === 'join' && parts.length === 2) return method === 'POST';
+    if (id && parts.length === 2) return method === 'PATCH';
+    if (id && action === 'transfer-owner' && parts.length === 3) return method === 'POST';
     if (id && action === 'notices' && parts.length === 3) return method === 'GET';
-    if (id && action === 'teams' && parts.length === 4) return method === 'DELETE';
+    if (id && action === 'teams') {
+      if (parts.length === 3) return method === 'POST';
+      if (parts.length === 4) return itemId === 'preview' ? method === 'POST' : method === 'DELETE';
+      if (parts.length === 5 && oneOf(extra, 'members', 'move-member', 'remind-leader'))
+        return method === 'POST';
+      if (parts.length === 5 && extra === 'leader') return method === 'PUT';
+      if (parts.length === 6 && extra === 'members') return method === 'DELETE';
+    }
     return false;
   }
   if (resource === 'teams') {
     if (parts.length === 1) return oneOf(method, 'GET', 'POST');
     if (id === 'join' && parts.length === 2) return method === 'POST';
-    if (id && action === 'invitations' && parts.length === 3) return method === 'POST';
+    if (id && action === 'invitations' && parts.length === 3) return oneOf(method, 'GET', 'POST');
+    if (id && action === 'invitations' && parts.length === 4) return method === 'DELETE';
     if (id && action === 'leave' && parts.length === 3) return method === 'DELETE';
     if (id && action === 'transfer-leader' && parts.length === 3) return method === 'POST';
+    if (id && action === 'apply-leader' && parts.length === 3) return method === 'POST';
     if (id && action === 'members' && parts.length === 4) return method === 'DELETE';
     if (id && action === 'teachers' && parts.length === 3) return method === 'POST';
     if (id && action === 'teachers' && parts.length === 4) return method === 'DELETE';
@@ -47,6 +72,7 @@ export function mobileRouteAllowed(parts: string[], method: string): boolean {
   }
   if (resource === 'teacher' && id === 'context' && parts.length === 2) return method === 'GET';
   if (resource === 'teacher' && id === 'apply' && parts.length === 2) return method === 'POST';
+  if (resource === 'teacher' && id === 'roster' && parts.length === 2) return method === 'GET';
   if (resource === 'teacher' && id === 'competitions' && action && parts.length === 4)
     return itemId === 'dashboard' || itemId === 'teams' || itemId === 'review-queue'
       ? method === 'GET'

@@ -27,6 +27,7 @@ import type {
 
 type Props = {
   workspace: P1Workspace;
+  teamHasLeader?: boolean;
   onSource: (source: Source) => void;
 };
 
@@ -49,10 +50,10 @@ function formatTime(iso: string | null) {
   });
 }
 
-export default function PacksPanel({ workspace, onSource }: Props) {
+export default function PacksPanel({ workspace, teamHasLeader = true, onSource }: Props) {
   const role = workspace.membershipRole ?? 'owner';
-  // 个人事项 owner 与队伍共享事项当前队长（leader，含队长转让后新队长）均拥有导出、下载与提交权限。
-  const isOwner = role === 'owner' || role === 'leader';
+  // 个人事项 owner 与队伍共享事项当前队长（leader，含队长转让后新队长）均拥有导出、下载与提交权限；无队长时禁用。
+  const isOwner = (role === 'owner' || role === 'leader') && teamHasLeader;
 
   const [packs, setPacks] = useState<PackSummary[]>([]);
   const [activePackId, setActivePackId] = useState('');
@@ -625,8 +626,9 @@ export default function PacksPanel({ workspace, onSource }: Props) {
                   </>
                 ) : (
                   <p className="subtle-note">
-                    当前为队员协作视图：你可编辑完善草稿内容并查看教师批注；正式导出 ZIP
-                    与提交教师审核仅由事项负责人（队长）执行。
+                    {!teamHasLeader
+                      ? '当前队伍暂无队长，正式导出 ZIP 与提交教师审核需要先申请队长；普通队员可继续完善草稿内容。'
+                      : '当前为队员协作视图：你可编辑完善草稿内容并查看教师批注；正式导出 ZIP 与提交教师审核仅由事项负责人（队长）执行。'}
                   </p>
                 )}
               </div>
@@ -651,7 +653,8 @@ export default function PacksPanel({ workspace, onSource }: Props) {
                         <li key={ann.id} className={`annotation-item role-${ann.authorRole}`}>
                           <div className="annotation-meta">
                             <span className={`role-badge role-${ann.authorRole}`}>
-                              {ann.authorRole === 'teacher' ? '指导教师' : '学生备注'}
+                              {(ann as PackAnnotation & { authorName?: string }).authorName ||
+                                (ann.authorRole === 'teacher' ? '指导教师' : '学生备注')}
                             </span>
                             <span className="version-badge">v{ann.version}</span>
                             {sec && <span className="annotation-sec">章节：{sec.title}</span>}
