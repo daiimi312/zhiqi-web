@@ -559,7 +559,7 @@ export async function handleTeacherWorkspaceRequest(
   const id = z.uuid().parse(teamId);
   const [team] = await query(
     `SELECT t.id,t.name FROM teams t WHERE t.id=? AND ${availableTeam('t')}`,
-    [id, userId, userId, userId],
+    [id, userId, userId, userId, userId],
   );
   if (!team) throw denied();
   if (parts.length === 4) {
