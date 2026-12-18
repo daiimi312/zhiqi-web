@@ -299,8 +299,7 @@ export default function VoiceNotesPanel({
             />
           </label>
           <small>
-            支持 WAV、MP3、M4A、WebM、OGG、FLAC。Qwen3-ASR-Flash 协议单份上限 10 MiB，OpenAI
-            兼容转写协议单份上限 20 MiB；超过时按当前已配置协议提示具体上限。
+            支持 WAV、MP3、M4A、WebM、OGG、FLAC。当前语音转写协议单份上限 {uploadLimitMiB} MiB。
           </small>
           <div className="voice-actions">
             {recording === 'recording' ? (
