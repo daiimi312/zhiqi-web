@@ -164,6 +164,23 @@ try {
     })
   ).body.teams[0];
   assert.equal(team.leader, null);
+  const assistant = async (question, expected, headers = browser) =>
+    (
+      await call('teacher assistant authorization', 'teacher/ask', expected, {
+        method: 'POST',
+        headers,
+        body: { question },
+      })
+    ).body;
+  await assistant('测试学生在那个队伍', 401, {});
+  const byName = await assistant('测试学生在那个队伍', 200);
+  assert.equal(byName.mode, 'records');
+  assert.match(byName.answer, /多名匹配学生[\s\S]*测试比赛[\s\S]*暂无队长/);
+  const byNumber = await assistant('学号E2E00是谁', 200);
+  assert.match(byNumber.answer, /测试学生[\s\S]*测试比赛/);
+  assert.doesNotMatch(byNumber.answer, /E2E00/);
+  assert.match((await assistant('测试比赛每队多少人', 200)).answer, /2 人/);
+  assert.match((await assistant('未登记样例在哪队', 200)).answer, /未找到匹配学生/);
   const current = await call('team visible without a leader', 'mobile/teams/' + team.id, 200, {
     headers: mobiles[0],
   });

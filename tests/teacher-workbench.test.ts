@@ -158,7 +158,10 @@ test('general model runs with untrusted question input only and returns explicit
     'fetch',
     async (_url: unknown, init: RequestInit) => {
       const requestBody = String(init.body);
-      assert.doesNotMatch(requestBody, /研发一队|个人问答|已被收回字段|范围外/);
+      assert.doesNotMatch(
+        requestBody,
+        /研发一队|个人问答|已被收回字段|范围外|赛事补充公告|示例材料|示例队长/,
+      );
       return Response.json({ choices: [{ message: { content: '这是模拟模型回答。' } }] });
     },
   );
@@ -172,7 +175,10 @@ test('general model runs with untrusted question input only and returns explicit
   const response = await withModel(model, () =>
     route(accounts.teacher.id, ['ask'], 'POST', {
       question: '怎样写一份简洁的邮件？',
-      history: [{ role: 'assistant', text: '已被收回字段' }],
+      history: [
+        { role: 'assistant', text: '已被收回字段、赛事补充公告和示例材料' },
+        { role: 'user', text: '示例队长在那个队伍？' },
+      ],
     }),
   );
   assert.equal((await response.json()).mode, 'ai');
@@ -184,6 +190,219 @@ test('general model runs with untrusted question input only and returns explicit
     withModel(model, () => ask(accounts.teacher.id, '如何写邮件？')),
     denied(504),
   );
+});
+
+test('roster phrasing recognizes local lookups and leaves general questions to the existing path', async () => {
+  const { parseRosterQuestion } = await import('../lib/teacher-roster-answer.ts');
+  const examples = {
+    student: [
+      '示例同学在那个队伍',
+      '示例在哪队',
+      '「示 例」属于哪个队？',
+      '示例是哪个队的',
+      '示例参加了哪个比赛',
+      '示例是不是队长',
+      '示例是哪个队的队长',
+      '学号：A0001 是谁？',
+      '用户名:demo_1是谁',
+      '@demo_1是谁',
+      '实验一班的示例在哪队',
+    ],
+    class: ['实验一班学生和所在队伍', '实验一班学生在哪个队', '班级：实验甲的学生名单'],
+    members: ['研发一队成员', '研发一队有哪些人', '研发一队名单', '研发一队谁'],
+    leader: ['研发一队有没有队长', '《应用开发赛》的「研发一队」队长是谁？'],
+    vacant: ['所有缺队长的队', '还没选队长的队伍', '哪些队伍还没选队长？'],
+    competition: ['应用开发赛有哪些队', '应用开发赛有几支队', '应用开发赛每队多少人'],
+    invalid: ['<b>无匹配</b>在哪个队', `${'某'.repeat(161)}在哪个队`],
+  };
+  for (const [kind, questions] of Object.entries(examples))
+    for (const question of questions)
+      assert.equal(parseRosterQuestion(question)?.kind, kind, question);
+  for (const question of [
+    '如何成为队长？',
+    '怎么分配比赛队伍？',
+    '什么是团队合作？',
+    'Python之父是谁？',
+    '我有多少支队伍？',
+    '谁是队长？',
+    '今明两天有哪些截止？',
+    '各队报名了哪些赛项？',
+  ])
+    assert.equal(parseRosterQuestion(question), null, question);
+});
+
+test('record answers apply roster and team scopes to disambiguation, exact numbers and current memberships', async () => {
+  const { contactHash, seal } = await import('../lib/crypto.ts');
+  const { storeIdentity } = await import('../lib/account-identity.ts');
+  const makeNode = async (kind: string, name: string, parent: string | null) => {
+    const id = randomUUID();
+    await query(
+      'INSERT INTO organization_nodes (id,kind,parent_id,name,active) VALUES (?,?,?,?,1)',
+      [id, kind, parent, name],
+    );
+    return id;
+  };
+  const schoolId = await makeNode('school', '合成校园', null);
+  const departmentId = await makeNode('department', '合成院系', schoolId);
+  const otherDept = await makeNode('department', '其他院系', schoolId);
+  const classId = await makeNode('class', '实验一班', departmentId);
+  const classTwo = await makeNode('class', '实验二班', departmentId);
+  const sameClassName = await makeNode('class', '实验一班', otherDept);
+  const otherSchool = await makeNode('school', '外部校园', null);
+  const otherSchoolDept = await makeNode('department', '外部院系', otherSchool);
+  const externalClass = await makeNode('class', '实验一班', otherSchoolDept);
+  await storeIdentity(accounts.teacher.id, { schoolId, departmentId });
+  await storeIdentity(accounts.collaborator.id, { schoolId, departmentId });
+  const addStudent = async (
+    username: string,
+    realName: string,
+    studentNumber: string,
+    group: string,
+    dept = departmentId,
+    school = schoolId,
+  ) => {
+    const id = randomUUID();
+    await query(
+      'INSERT INTO users (id,username,contact_hash,contact,contact_verified,password) SELECT ?,?,?,?,1,password FROM users WHERE id=?',
+      [id, username, contactHash(id), seal(`${id}@example.invalid`), accounts.student.id],
+    );
+    await storeIdentity(id, {
+      schoolId: school,
+      departmentId: dept,
+      classId: group,
+      realName,
+      studentNumber,
+      gender: '女',
+    });
+    return id;
+  };
+  const first = await addStudent('roster_first', '合 成甲', 'FX001107', classId);
+  const same = await addStudent('roster_same', '合成甲', 'FX002208', classId);
+  await addStudent('roster_other', '合成甲', 'FX003309', classTwo);
+  await addStudent('roster_elsewhere', '合成乙', 'FX004410', sameClassName, otherDept);
+  await addStudent(
+    'roster_external',
+    '禁止跨校显示',
+    'FX004410',
+    externalClass,
+    otherSchoolDept,
+    otherSchool,
+  );
+  const pending = await addStudent('roster_pending', '冷静期样例', 'FX005511', classId);
+  await query('INSERT INTO account_deletions (user_id,requested_at,delete_at) VALUES (?,?,?)', [
+    pending,
+    Date.now(),
+    Date.now() + 86400000,
+  ]);
+  const addMember = async (teamId: string, userId: string, name: string, role = 'member') =>
+    query(
+      'INSERT INTO team_members (id,team_id,user_id,role,real_name,joined_at) VALUES (?,?,?,?,?,?)',
+      [randomUUID(), teamId, userId, role, seal(name), Date.now()],
+    );
+  await addMember(fixture.managedTeam, first, '合 成甲');
+  await addMember(fixture.managedTeam, pending, '冷静期样例');
+  await addMember(fixture.dissolvedTeam, same, '合成甲');
+  const newCompetition = async (name: string) => {
+    const id = randomUUID();
+    await query(
+      'INSERT INTO competitions (id,owner_id,name,created_at,updated_at) VALUES (?,?,?,?,?)',
+      [id, accounts.teacher.id, name, Date.now(), Date.now()],
+    );
+    return id;
+  };
+  const second = await newCompetition('合成赛项');
+  await newCompetition('空赛项');
+  const join = async (competitionId: string, teamId: string) =>
+    query(
+      "INSERT INTO competition_teams (id,competition_id,team_id,status,joined_at) VALUES (?,?,?,'active',?)",
+      [randomUUID(), competitionId, teamId, Date.now()],
+    );
+  const newTeam = async (name: string) => {
+    const id = randomUUID();
+    await query('INSERT INTO teams (id,name,created_by,created_at) VALUES (?,?,?,?)', [
+      id,
+      name,
+      accounts.teacher.id,
+      Date.now(),
+    ]);
+    return id;
+  };
+  const sameTeam = await newTeam('研发一队');
+  await join(second, sameTeam);
+  await addMember(sameTeam, first, '合 成甲', 'leader');
+  const archived = await newTeam('归档队');
+  await join(second, archived);
+  await addMember(archived, first, '合 成甲');
+  await query(
+    'INSERT INTO teacher_created_teams (team_id,competition_id,member_limit,archived_at) VALUES (?,?,?,?)',
+    [archived, second, 5, Date.now()],
+  );
+  const vacant = await newTeam('无队长分组');
+  await join(second, vacant);
+
+  const check = async (
+    question: string,
+    expected: RegExp,
+    hidden?: RegExp,
+    userId = accounts.teacher.id,
+  ) => {
+    await query('DELETE FROM rate_limits');
+    const body = await ask(userId, question);
+    assert.equal(body.mode, 'records', question);
+    assert.match(body.answer, /当前授权记录/, question);
+    assert.match(body.answer, expected, question);
+    if (hidden) assert.doesNotMatch(body.answer, hidden, question);
+  };
+  await check(
+    '合成甲同学在那个队伍',
+    /多名(?=[\s\S]*1107)(?=[\s\S]*2208)/,
+    /归档队|已解散队|FX001107/,
+  );
+  await check(
+    '实验一班：合 成甲是哪个队的队长？',
+    /(?=[\s\S]*队员，队长 示例队长)(?=[\s\S]*合成赛项.*：队长)/,
+  );
+  await check('学号FX004410是谁', /合成乙[\s\S]*无活跃队伍记录/, /禁止跨校显示|FX004410/);
+  await check('学号FX005511是谁', /未找到匹配学生/, /冷静期样例/);
+  await check('@roster_first是谁', /(?=[\s\S]*应用开发赛)(?=[\s\S]*合成赛项)/);
+  await check(
+    '实验一班学生和所在队伍',
+    /合[\s\S]*甲[\s\S]*无活跃队伍记录/,
+    /冷静期样例|合成乙|禁止跨校显示/,
+  );
+  await check('研发一队成员名单', /同名队伍[\s\S]*冷静期样例/);
+  await check('应用开发赛的研发一队有没有队长', /队长 示例队长/, /合成赛项/);
+  await check('所有缺队长的队', /无队长分组[\s\S]*暂无队长/, /归档队/);
+  await check('无队长分组有哪些人', /暂无队员/);
+  await check('队伍未知分组有哪些人', /未找到匹配的活跃队伍/);
+  await assert.rejects(ask(accounts.teacher.id, '某理事会成员名单'), denied(503));
+  await check(
+    '合成赛项每队多少人',
+    /有 2 支[\s\S]*无队长分组.*0 人[\s\S]*研发一队.*1 人/,
+    /归档队/,
+  );
+  await check('空赛项有哪些队', /0 支活跃队伍/);
+  await check('非授权队名单', /未找到匹配的活跃队伍/);
+  await check('示例队长在哪队', /研发一队/, /归档队/, accounts.teacher.id);
+  await check('示例队长在哪队', /研发一队/, /范围外赛项/, accounts.collaborator.id);
+  await query('DELETE FROM competition_collaborators WHERE competition_id=? AND user_id=?', [
+    fixture.contest,
+    accounts.collaborator.id,
+  ]);
+  await check('示例队长在哪队', /未找到匹配学生/, /研发一队/, accounts.collaborator.id);
+  await check('实验一班的学生名单', /无权查询班级名册/, /合成甲/, accounts.collaborator.id);
+  await check('<b>无匹配</b>在哪队', /未能识别查询标识/, /<b>/);
+  await check('学号FX999999是谁', /未找到匹配学生/);
+  await check('示例队长在哪队', /范围外赛项/, /应用开发赛|合成赛项/, accounts.outsider.id);
+  await check('指导队共享事项有哪些队', /指导二队/, /研发一队/, accounts.adviser.id);
+  await query('UPDATE account_deletions SET delete_at=? WHERE user_id=?', [
+    Date.now() - 1000,
+    pending,
+  ]);
+  const { sweepAccountDeletions } = await import('../lib/account-deletion.ts');
+  await sweepAccountDeletions(async () => {});
+  await check('冷静期样例在哪队', /未找到匹配学生/, /研发一队/);
+  await check('研发一队成员名单', /同名队伍/, /冷静期样例/);
 });
 
 test('collaborator revocation immediately removes detail and attachment access, and empty scope stays empty', async () => {
@@ -205,6 +424,10 @@ test('collaborator revocation immediately removes detail and attachment access, 
     accounts.adviser.id,
   ]);
   await assert.rejects(route(accounts.adviser.id, teamPath(fixture.advisedTeam)), denied(404));
+  assert.match(
+    (await ask(accounts.adviser.id, '指导队共享事项有哪些队')).answer,
+    /未找到匹配的比赛/,
+  );
   await query("UPDATE teacher_applications SET teacher_status='rejected' WHERE user_id=?", [
     accounts.adviser.id,
   ]);
