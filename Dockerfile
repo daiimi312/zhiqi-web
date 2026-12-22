@@ -7,7 +7,7 @@ RUN npm ci --no-audit --no-fund
 
 # 只复制构建所需源码；不读取主机环境文件、账号或上传资料。
 FROM dependencies AS builder
-COPY next.config.ts tsconfig.json ./
+COPY next.config.ts tsconfig.json instrumentation.ts ./
 COPY app ./app
 COPY lib ./lib
 RUN DOCKER_BUILD=1 npm run build

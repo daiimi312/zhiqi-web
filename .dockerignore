@@ -4,6 +4,7 @@
 !package.json
 !package-lock.json
 !next.config.ts
+!instrumentation.ts
 !tsconfig.json
 !app/
 !app/**

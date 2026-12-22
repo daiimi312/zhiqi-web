@@ -2,6 +2,7 @@
 server {
     # 服务器内网使用标准 TLS 端口，路由器可以将其他公网端口转发到这里。
     listen 443 ssl;
+    client_max_body_size 22m;
     # 根据自己部署的域名匹配站点，不填写协议、端口或路径。
     server_name notice.example.com;
     # 完整证书链和私钥必须来自同一个已验证的签发版本。

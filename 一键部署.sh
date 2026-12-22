@@ -9,14 +9,18 @@ mode="${1:-start}"
 project_name="${ZHIQI_DEPLOY_PROJECT:-zhiqi}"
 
 fail() { printf '\n%s\n' "$1" >&2; exit 1; }
-trap 'printf "\n操作在第 %s 行停止。请查看上一条错误，并对照交付文件夹中的部署.md排查。\n" "$LINENO" >&2' ERR
+trap 'printf "\n操作在第 %s 行停止。请查看上一条错误，并对照docs/delivery/零基础部署.md排查。\n" "$LINENO" >&2' ERR
 
 # 参数只选择固定操作，项目名只允许Compose支持的字符，不执行传入的任意命令。
 case "$mode" in start|status|stop|key) ;; *) fail '用法：bash 一键部署.sh [start|status|stop|key]' ;; esac
 [[ "$project_name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail '部署项目名格式不正确。'
-command -v docker >/dev/null 2>&1 || fail '没有找到Docker。请先完成部署.md中的安装Docker步骤。'
-docker compose version >/dev/null 2>&1 || fail '缺少Docker Compose插件。请按部署.md安装docker-compose-plugin。'
-docker info >/dev/null 2>&1 || fail 'Docker没有启动或当前账号没有权限。请启动Docker，并用sudo bash 一键部署.sh运行。'
+command -v docker >/dev/null 2>&1 || fail '没有找到Docker。请先完成 docs/delivery/零基础部署.md中的安装Docker步骤。'
+docker compose version >/dev/null 2>&1 || fail '缺少Docker Compose插件。请按 docs/delivery/零基础部署.md安装docker-compose-plugin。'
+docker info >/dev/null 2>&1 || fail 'Docker 未启动或当前账号无权连接。请启动 Docker Desktop，或在 Linux 使用有 Docker 权限的账号。'
+if [[ "$mode" == start ]]; then
+  compose_help="$(docker compose up --help)"
+  [[ "$compose_help" == *--wait-timeout* ]] || fail 'Compose 插件过旧，请更新到支持 up --wait --wait-timeout 的版本。'
+fi
 for file in Dockerfile compose.yaml scripts/docker-config.mjs deploy/docker.env.example; do
   [[ -f "$file" ]] || fail "源码不完整，缺少 $file。请复制整个源代码目录。"
 done
@@ -41,7 +45,18 @@ if [[ ! -f .env.docker ]]; then
   if command -v node >/dev/null 2>&1 && node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' >/dev/null 2>&1; then
     node scripts/docker-config.mjs
   else
-    docker run --rm --user "$(id -u):$(id -g)" -v "$project_dir:/work:Z" -w /work node:24-bookworm-slim node scripts/docker-config.mjs
+    (
+      config_dir="$(mktemp -d "$project_dir/.zhiqi-config.XXXXXXXX")"
+      trap 'rm -rf -- "$config_dir"' EXIT
+      mkdir "$config_dir/scripts" "$config_dir/deploy"
+      cp scripts/docker-config.mjs "$config_dir/scripts/"
+      cp deploy/docker.env.example "$config_dir/deploy/"
+      # 只允许 SELinux 重标记这个本次创建的目录。
+      mount="$config_dir:/work"
+      if [[ "$(uname -s)" == Linux ]]; then mount="$mount:Z"; fi
+      docker run --rm --user "$(id -u):$(id -g)" -v "$mount" -w /work node:24-bookworm-slim node scripts/docker-config.mjs
+      ln "$config_dir/.env.docker" .env.docker
+    )
   fi
 else
   # 重复运行只更新程序，始终复用已有的数据库密码和数据加密密钥。
@@ -54,7 +69,8 @@ bind_host="$(sed -n 's/^BIND_HOST=//p' .env.docker | tail -n 1 | tr -d '\r')"
 port="${port:-3000}"
 bind_host="${bind_host:-127.0.0.1}"
 [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || fail 'APP_PORT需要填写1至65535之间的端口。'
-[[ "$bind_host" == 127.0.0.1 || "$bind_host" == 0.0.0.0 ]] || fail '本脚本支持BIND_HOST=127.0.0.1或0.0.0.0，请按部署.md修改。'
+[[ "$bind_host" == 127.0.0.1 || "$bind_host" == 0.0.0.0 ]] || fail '本脚本支持BIND_HOST=127.0.0.1或0.0.0.0，请按 docs/delivery/零基础部署.md修改。'
+export APP_PORT="$port" BIND_HOST="$bind_host"
 "${compose[@]}" config --quiet
 printf '\n[2/3] 正在构建并启动，首次运行需要下载依赖，请等待……\n'
 "${compose[@]}" up -d --build --wait --wait-timeout 300
@@ -63,7 +79,7 @@ printf '\n[2/3] 正在构建并启动，首次运行需要下载依赖，请等�
 setup_required="$("${compose[@]}" exec -T app node -e "fetch('http://127.0.0.1:3000/api/status',{signal:AbortSignal.timeout(10000)}).then(async r=>{if(!r.ok)throw Error('status');console.log((await r.json()).setupRequired===true?'true':'false')}).catch(()=>process.exit(1))")"
 printf '\n[3/3] 网站已经启动。\n本机访问：http://127.0.0.1:%s\n' "$port"
 if [[ "$bind_host" == 127.0.0.1 ]]; then
-  printf '远程服务器：按部署.md的SSH转发步骤打开；当前端口只允许服务器本机连接。\n'
+  printf '远程服务器：按 docs/delivery/零基础部署.md的SSH转发步骤打开；当前端口只允许服务器本机连接。\n'
 else
   printf '局域网访问：http://服务器IP:%s；公开访问请继续配置HTTPS。\n' "$port"
 fi

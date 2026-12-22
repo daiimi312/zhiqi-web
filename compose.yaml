@@ -1,7 +1,8 @@
 # 网站与数据库分别运行；未声明数据库端口映射，只允许容器网络访问。
+name: zhiqi
 services:
   app:
-    image: zhiqi:${ZHIQI_IMAGE_TAG:-latest}
+    image: zhiqi:${COMPOSE_PROJECT_NAME}-${ZHIQI_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile

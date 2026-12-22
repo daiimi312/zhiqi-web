@@ -1,3 +1,6 @@
 # 报告按二进制保存，避免Git把字体、图片和PDF对象当成文本检查。
 *.pdf binary
 *.png binary
+
+# Windows 克隆后可直接在 WSL2 中运行部署脚本。
+*.sh text eol=lf
