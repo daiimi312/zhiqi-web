@@ -1,5 +1,7 @@
 'use client';
 
+import UserAvatar from './user-avatar';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -1093,7 +1095,16 @@ export default function JoinDialog({
                       <div className="team-detail-head">
                         <div>
                           <strong>{teamDetail.name}</strong>
-                          <span className="pill-soft">
+                          <span className="pill-soft avatar-inline">
+                            {activeTeamLeader && (
+                              <UserAvatar
+                                userId={activeTeamLeader.userId}
+                                username={activeTeamLeader.username}
+                                realName={activeTeamLeader.realName}
+                                avatarUrl={activeTeamLeader.avatarUrl}
+                                size="xs"
+                              />
+                            )}
                             {teamDetail.myRole === 'leader'
                               ? '你是队长'
                               : activeTeamHasLeader && activeTeamLeader
@@ -1258,7 +1269,14 @@ export default function JoinDialog({
                           return (
                             <li key={m.id} className="team-member-row">
                               <div>
-                                <strong>
+                                <strong className="avatar-inline">
+                                  <UserAvatar
+                                    userId={m.userId}
+                                    username={m.username}
+                                    realName={m.realName}
+                                    avatarUrl={m.avatarUrl}
+                                    size="sm"
+                                  />
                                   {label}
                                   {m.role === 'leader' && (
                                     <Crown size={13} className="inline-crown" />

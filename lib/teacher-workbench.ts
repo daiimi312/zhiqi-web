@@ -20,6 +20,7 @@ import { requireTeacher, TeacherAuthError } from './teacher-auth.ts';
 import { parseRosterQuestion, answerRoster } from './teacher-roster-answer.ts';
 import type { NoticeDocument, Source, Workspace } from './types.ts';
 import { disambiguate, visibleMember } from './account-identity.ts';
+import { approvedAvatarIdFor, avatarUrl } from './avatar-store.ts';
 
 const advisesTeam = (alias: string) =>
   `EXISTS (SELECT 1 FROM team_teachers tt WHERE tt.team_id=${alias}.id AND tt.teacher_user_id=?)`;
@@ -172,14 +173,15 @@ const publicSource = ({ documentId, name, page, quote }: Source) => ({
   quote,
 });
 
-async function sharedDetail(entry: SharedWorkspace, base: string) {
+async function sharedDetail(entry: SharedWorkspace, base: string, teacherId: string) {
   const { workspace, ownerId, teamId } = entry;
   const [members, materials, submissions] = await Promise.all([
     query(
-      `SELECT m.id AS roster_id,wm.id AS workspace_member_id,m.role,m.user_id,m.real_name,m.student_number FROM team_members m
+      `SELECT m.id AS roster_id,wm.id AS workspace_member_id,m.role,m.user_id,m.real_name,m.student_number,
+       ${approvedAvatarIdFor('m.user_id', true)} AS avatar_id FROM team_members m
        LEFT JOIN workspace_members wm ON wm.user_id=m.user_id AND wm.workspace_id=? AND wm.owner_id=?
        WHERE m.team_id=? ORDER BY m.role,m.joined_at,m.id`,
-      [workspace.id, ownerId, teamId],
+      [teacherId, workspace.id, ownerId, teamId],
     ),
     withOwner(ownerId, () => readMaterialsPayload(workspace)),
     submissionVersions(workspace.id),
@@ -193,13 +195,15 @@ async function sharedDetail(entry: SharedWorkspace, base: string) {
           id: String(row.roster_id),
           assignmentId: row.workspace_member_id == null ? null : String(row.workspace_member_id),
           role: String(row.role),
+          avatarUrl: avatarUrl(row.avatar_id),
         })),
       ),
-    ).map(({ id, assignmentId, role, displayName }) => ({
+    ).map(({ id, assignmentId, role, displayName, avatarUrl }) => ({
       id,
       assignmentId,
       role,
       name: displayName,
+      avatarUrl,
     })),
     fields: workspace.fields.map(({ id, type, label, value, date, source, confirmed }) => ({
       id,
@@ -587,7 +591,7 @@ export async function handleTeacherWorkspaceRequest(
   if (!entry) throw denied();
   const base = `/api/teacher/teams/${id}/workspaces/${wsId}`;
   if (parts.length === 5) {
-    const detail = await sharedDetail(entry, base);
+    const detail = await sharedDetail(entry, base, userId);
     await requireWorkbench(userId);
     if (!(await sharedWorkspaces(userId, id, wsId)).length) throw denied();
     return json(detail);

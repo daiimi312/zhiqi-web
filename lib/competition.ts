@@ -22,6 +22,7 @@ import { readMaterialStatuses } from './remind.ts';
 import { isSiteAdministrator } from './installation.ts';
 import { requireTeacher, teacherStatusFor, TeacherAuthError } from './teacher-auth.ts';
 import { addTeamTeacher, advisedTeams, teamTeachers } from './team-teachers.ts';
+import { approvedAvatarIdFor, avatarUrl } from './avatar-store.ts';
 import {
   competitionManagerParams,
   detachAdvisedCompetitions,
@@ -1004,7 +1005,7 @@ async function competitionTeams(competitionId: string, search: URLSearchParams, 
   const teams = [];
   for (const row of rows.slice(start)) {
     const teamId = String(row.id);
-    const members = await teamMembers(teamId);
+    const members = await teamMembers(teamId, userId);
     const leader = members.find((m) => String(m.role) === 'leader');
     const claim = noticeId
       ? (
@@ -1077,6 +1078,7 @@ async function competitionTeams(competitionId: string, search: URLSearchParams, 
           memberId: leaderView.memberId,
           userId: leaderView.userId,
           realName: leaderView.realName,
+          avatarUrl: leaderView.avatarUrl,
           studentNumber: leaderView.studentNumber,
         }
       : null;
@@ -1121,7 +1123,8 @@ async function competitionReviewQueue(
   const { limit, cursor } = pagination(search);
   const rows = await query(
     `SELECT v.pack_id,v.workspace_id,v.state AS status,v.version AS submitted_version,v.created_at AS submitted_at,v.body,
-    c.notice_id,c.team_id,t.name AS team_name,n.title AS notice_title,leader.real_name AS leader_name
+    c.notice_id,c.team_id,t.name AS team_name,n.title AS notice_title,leader.real_name AS leader_name,
+    ${approvedAvatarIdFor('leader.user_id', true)} AS leader_avatar_id
     FROM pack_versions v INNER JOIN user_workspaces w ON w.id=v.workspace_id AND w.owner_id=v.owner_id
     INNER JOIN team_notice_claims c ON c.workspace_id=v.workspace_id
     INNER JOIN competition_notices n ON n.notice_id=c.notice_id
@@ -1129,7 +1132,7 @@ async function competitionReviewQueue(
     INNER JOIN teams t ON t.id=c.team_id AND t.dissolved_at IS NULL
     LEFT JOIN team_members leader ON leader.team_id=t.id AND leader.role='leader'
     WHERE n.competition_id=? AND ${latestSubmission} ORDER BY v.created_at DESC,v.pack_id`,
-    [competitionId],
+    [userId, competitionId],
   );
   const filtered = rows.filter(
     (r) =>
@@ -1153,6 +1156,7 @@ async function competitionReviewQueue(
       teamId: String(row.team_id),
       teamName: String(row.team_name),
       leaderName: row.leader_name ? unseal(String(row.leader_name)).toString() : '',
+      leaderAvatarUrl: avatarUrl(row.leader_avatar_id),
       noticeId: String(row.notice_id),
       noticeTitle: String(row.notice_title),
       submittedAt: iso(row.submitted_at),
@@ -1235,12 +1239,16 @@ export async function handleCompetitionRequest(
     if (resource === 'teacher' && id === 'context' && method === 'GET') {
       await syncAdvisedCompetitions(userId);
       const competitions = await listCompetitions(userId);
-      const [user] = await query('SELECT username FROM users WHERE id=?', [userId]);
+      const [user] = await query(
+        `SELECT username,${approvedAvatarIdFor('u.id')} AS avatar_id FROM users u WHERE id=?`,
+        [userId],
+      );
       const classes = await legacyTeacherClasses(userId);
       return json({
         user: {
           id: userId,
           username: String(user?.username || ''),
+          avatarUrl: avatarUrl(user?.avatar_id),
           isAdmin: await isSiteAdministrator(userId),
           ...(await teacherStatusFor(userId)),
         },
@@ -1834,7 +1842,7 @@ export async function handleCompetitionRequest(
         [id],
       );
       if (!team) throw new CompetitionError('队伍不存在或已解散', 404);
-      const members = await teamMembers(id);
+      const members = await teamMembers(id, userId);
       const leader = members.find((member) => member.role === 'leader') ?? null;
       return json({
         team: {
@@ -1846,7 +1854,7 @@ export async function handleCompetitionRequest(
           leader,
           ...(await leaderAvailability(id, true)),
           createdAt: iso(team.created_at),
-          teachers: await teamTeachers(id),
+          teachers: await teamTeachers(id, userId),
           members: members.map((member) => ({
             ...member,
             displayName: member.username

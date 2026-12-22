@@ -50,6 +50,7 @@ import {
   visibleMember,
 } from './account-identity.ts';
 import { checkSchools, leaderRequired, teamRule } from './account-teams.ts';
+import { approvedAvatarIdFor, avatarUrl } from './avatar-store.ts';
 
 export class P1Error extends Error {
   readonly status: number;
@@ -972,7 +973,8 @@ export async function teacherDashboardStudents(
   const limit = Math.max(1, Math.min(100, Number(search.get('limit') || 50)));
   const cursor = search.get('cursor');
   const roster = await query(
-    `SELECT m.id,m.user_id,m.real_name,m.student_number,m.joined_at FROM class_members m
+    `SELECT m.id,m.user_id,m.real_name,m.student_number,m.joined_at,
+      ${approvedAvatarIdFor('m.user_id', true)} AS avatar_id FROM class_members m
       LEFT JOIN account_identities teacher_identity ON teacher_identity.user_id=?
       LEFT JOIN account_identities student_identity ON student_identity.user_id=m.user_id
       LEFT JOIN account_deletions d ON d.user_id=m.user_id
@@ -980,7 +982,7 @@ export async function teacherDashboardStudents(
       AND (teacher_identity.school_hash IS NULL OR
         (teacher_identity.school_hash=student_identity.school_hash AND teacher_identity.department_hash=student_identity.department_hash))
       ORDER BY m.joined_at,m.id`,
-    [userId, snapshot.classId],
+    [userId, userId, snapshot.classId],
   );
   const claims = await query('SELECT user_id,workspace_id FROM notice_claims WHERE notice_id=?', [
     noticeId,
@@ -1031,6 +1033,7 @@ export async function teacherDashboardStudents(
       memberId: String(row.id),
       userId: String(row.user_id),
       realName: unseal(String(row.real_name)).toString(),
+      avatarUrl: avatarUrl(row.avatar_id),
       studentNumber: row.student_number ? unseal(String(row.student_number)).toString() : '',
       readAt: state?.read_at ? iso(state.read_at) : null,
       confirmedAt: state?.confirmed_at ? iso(state.confirmed_at) : null,
@@ -1057,8 +1060,11 @@ async function listSubmittedPackSummary(workspaceId: string) {
 export async function listWorkspaceMembers(workspaceId: string, userId = currentOwnerId()) {
   const access = await workspaceAccess(workspaceId, userId);
   const rows = await query(
-    "SELECT m.id,m.user_id,m.role,m.display_name,m.joined_at,u.username FROM workspace_members m LEFT JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.owner_id=? ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'leader' THEN 1 ELSE 2 END,m.joined_at",
-    [workspaceId, access.ownerId],
+    `SELECT m.id,m.user_id,m.role,m.display_name,m.joined_at,u.username,
+    ${approvedAvatarIdFor('u.id', true)} AS avatar_id FROM workspace_members m
+    LEFT JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.owner_id=?
+    ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'leader' THEN 1 ELSE 2 END,m.joined_at`,
+    [userId, workspaceId, access.ownerId],
   );
   return Promise.all(
     rows.map(async (row) => ({
@@ -1072,6 +1078,7 @@ export async function listWorkspaceMembers(workspaceId: string, userId = current
             ? String(row.username)
             : unseal(String(row.display_name)).toString(),
       username: String(row.username ?? ''),
+      avatarUrl: avatarUrl(row.avatar_id),
       joinedAt: iso(row.joined_at),
     })),
   );
@@ -2072,7 +2079,7 @@ export async function handleP1Request(
       members,
       teamId,
       teamName: String(scope.team_name),
-      teachers: await teamTeachers(teamId),
+      teachers: await teamTeachers(teamId, userId),
     });
   }
   if (

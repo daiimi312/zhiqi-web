@@ -24,6 +24,11 @@ export function mobileRouteAllowed(parts: string[], method: string): boolean {
   if (resource === 'privacy' && parts.length === 1) return method === 'GET';
   if (resource === 'organizations' && parts.length === 1) return method === 'GET';
   if (resource === 'account') {
+    if (id === 'avatar')
+      return (
+        (parts.length === 2 && oneOf(method, 'GET', 'POST')) ||
+        (parts.length === 3 && action === 'preview' && method === 'GET')
+      );
     if (id === 'identity' && parts.length === 2) return oneOf(method, 'GET', 'PUT');
     if (id === 'username' && parts.length === 2) return method === 'POST';
     if (id === 'notifications' && parts.length === 2) return method === 'GET';

@@ -1,5 +1,7 @@
 'use client';
 
+import UserAvatar from './user-avatar';
+
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -247,7 +249,7 @@ export default function MembersPanel({
           <div className="member-list">
             {members.map((member) => (
               <article key={member.memberId} className="member-row">
-                <span className="avatar">{member.displayName.slice(0, 1).toUpperCase()}</span>
+                <UserAvatar {...member} size="md" />
                 <div className="member-info">
                   <div className="member-name-line">
                     <strong>{member.displayName}</strong>

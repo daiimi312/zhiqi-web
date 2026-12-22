@@ -3,7 +3,7 @@ import { readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { analyze } from './ai.ts';
-import { readJson } from './api-errors.ts';
+import { readBoundedForm, readJson } from './api-errors.ts';
 import {
   audioSizeError,
   maxTranscriptLength,
@@ -196,30 +196,15 @@ function writeNote<T>(scope: Scope, actorId: string, write: () => Promise<T>) {
 
 async function audioForm(request: Request, protocol: AsrProtocol) {
   const formLimit = asrUploadLimits[protocol] + formOverheadLimit;
-  if (Number(request.headers.get('content-length')) > formLimit) throw audioSizeError(protocol);
-  const contentType = request.headers.get('content-type') || '';
-  if (!contentType.toLowerCase().startsWith('multipart/form-data') || !request.body)
-    throw new VoiceNoteError('请使用录音文件上传表单', 400, 'VOICE_AUDIO_FORM_REQUIRED');
-  const reader = request.body.getReader();
-  const parts = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > formLimit) throw audioSizeError(protocol);
-      parts.push(value);
-    }
-    return await new Response(new Uint8Array(Buffer.concat(parts)), {
-      headers: { 'Content-Type': contentType },
-    }).formData();
-  } catch (error) {
-    if (error instanceof VoiceNoteError) throw error;
-    throw new VoiceNoteError('无法读取录音上传表单', 400, 'VOICE_AUDIO_FORM_REQUIRED');
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
+  return readBoundedForm(
+    request,
+    formLimit,
+    () => audioSizeError(protocol),
+    () => new VoiceNoteError('无法读取录音上传表单', 400, 'VOICE_AUDIO_FORM_REQUIRED'),
+    {
+      missing: () => new VoiceNoteError('请使用录音文件上传表单', 400, 'VOICE_AUDIO_FORM_REQUIRED'),
+    },
+  );
 }
 
 async function upload(scope: Scope, actorId: string, request: Request) {

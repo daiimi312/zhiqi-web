@@ -1,3 +1,84 @@
+/* 头像与同列文字共享布局，窄屏时标签仍可换行。 */
+.zq-user-avatar {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
+  vertical-align: middle;
+  color: #fff;
+  font-weight: 700;
+  line-height: 1;
+}
+.zq-user-avatar-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.avatar-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.account-avatar-settings,
+.avatar-review-controls {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.account-avatar-controls {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.account-avatar-controls input {
+  max-width: 100%;
+}
+.account-avatar-controls p,
+.avatar-review-detail p {
+  overflow-wrap: anywhere;
+}
+.avatar-review-controls {
+  align-items: center;
+  margin-bottom: 12px;
+}
+.avatar-review-list {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  padding: 0;
+}
+.avatar-review-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.avatar-review-detail {
+  flex: 1 0 100%;
+}
+.avatar-review-detail img {
+  display: block;
+  height: auto;
+  max-width: min(100%, 180px);
+  border-radius: 10px;
+}
+.avatar-review-detail label,
+.avatar-review-detail textarea {
+  display: block;
+  width: 100%;
+}
+.avatar-review-detail textarea {
+  resize: vertical;
+  margin: 6px 0 10px;
+}
+
 /* ==========================================================================
    知期 Web v2 · 纸感清透校园效率风主题层（增量覆写 + v2.0 组件样式预埋）
    ========================================================================== */

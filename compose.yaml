@@ -20,6 +20,8 @@ services:
       MYSQL_USER: zhiqi
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请先运行 node scripts/docker-config.mjs}
       DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?请先生成容器环境配置}
+      AVATAR_REVIEW_TOKEN: ${AVATAR_REVIEW_TOKEN:-}
+      AVATAR_REVIEWER_NAME: ${AVATAR_REVIEWER_NAME:-}
       # 正式容器不开放开发免验证注册；首位部署账号走一次性初始化。
       ALLOW_UNVERIFIED_REGISTRATION: '0'
       TEACHER_EMAIL_DOMAINS: ${TEACHER_EMAIL_DOMAINS:-}

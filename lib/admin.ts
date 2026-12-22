@@ -7,7 +7,8 @@ import { readSiteSetting } from './site-settings.ts';
 import { query, transaction } from './store.ts';
 import { expirePendingTeachers, TeacherAuthError } from './teacher-auth.ts';
 import { isoDate, teamCompetitions, teamTeachers, readTeacherProfile } from './team-teachers.ts';
-import { identityView } from './account-identity.ts';
+import { identityView, notFound } from './account-identity.ts';
+import { approvedAvatarIdFor, avatarUrl } from './avatar-store.ts';
 
 type Row = Awaited<ReturnType<typeof query>>[number];
 const headers = { 'Cache-Control': 'no-store' };
@@ -24,16 +25,22 @@ function readEncryptedText(value: unknown) {
   }
 }
 
-async function people() {
+async function people(userId?: string) {
   const [{ ownerId } = {}, rows] = await Promise.all([
     readSiteSetting<{ ownerId?: string }>('installation'),
-    query(`SELECT u.id,u.username,u.contact,u.created_at, a.teacher_status,a.profile FROM users u
-           LEFT JOIN teacher_applications a ON a.user_id=u.id ORDER BY COALESCE(u.created_at,0) DESC,u.id`),
+    query(
+      `SELECT u.id,u.username,u.contact,u.created_at,a.teacher_status,a.profile,
+      ${approvedAvatarIdFor('u.id')} AS avatar_id FROM users u
+      LEFT JOIN teacher_applications a ON a.user_id=u.id ${userId ? 'WHERE u.id=?' : ''}
+      ORDER BY COALESCE(u.created_at,0) DESC,u.id`,
+      userId ? [userId] : [],
+    ),
   ]);
   return rows.map((row) => ({
     row,
     id: String(row.id),
     username: String(row.username),
+    avatarUrl: avatarUrl(row.avatar_id),
     isAdmin: row.id === ownerId,
     teacherStatus: String(row.teacher_status ?? 'none'),
     role:
@@ -44,6 +51,22 @@ async function people() {
           : 'student',
     createdAt: isoDate(row.created_at) ?? new Date(0).toISOString(),
   }));
+}
+
+async function userDetails(
+  { row, ...user }: Awaited<ReturnType<typeof people>>[number],
+  identity?: Awaited<ReturnType<typeof identityView>>,
+) {
+  const details = readTeacherProfile(row.profile);
+  const profile = identity ?? (await identityView(user.id));
+  return {
+    ...user,
+    realName: profile.profile.realName ?? details.realName ?? '',
+    department: profile.profile.departmentName || details.department || '',
+    employeeNo: details.employeeNo ?? '',
+    schoolEmail: details.schoolEmail ?? '',
+    identity: profile,
+  };
 }
 
 function paging(search: URLSearchParams) {
@@ -144,20 +167,7 @@ async function listUsers(search: URLSearchParams) {
   });
   const { rows, nextCursor } = paginate(filtered, all, cursor, limit);
   return {
-    users: await Promise.all(
-      rows.map(async ({ row, ...user }) => {
-        const details = profile(row);
-        const identity = identities.get(user.id) ?? (await identityView(user.id));
-        return {
-          ...user,
-          realName: identity.profile.realName ?? details.realName ?? '',
-          department: identity.profile.departmentName || details.department || '',
-          employeeNo: details.employeeNo ?? '',
-          schoolEmail: details.schoolEmail ?? '',
-          identity,
-        };
-      }),
-    ),
+    users: await Promise.all(rows.map((user) => userDetails(user, identities.get(user.id)))),
     nextCursor,
   };
 }
@@ -195,12 +205,15 @@ async function listTeams(search: URLSearchParams) {
     teams: await Promise.all(
       rows.map(async (team) => {
         const roster = await query(
-          'SELECT m.user_id,m.role,m.real_name,m.student_number,m.joined_at,u.username FROM team_members m LEFT JOIN users u ON u.id=m.user_id WHERE m.team_id=? ORDER BY m.joined_at,m.id',
+          `SELECT m.user_id,m.role,m.real_name,m.student_number,m.joined_at,u.username,
+          ${approvedAvatarIdFor('u.id')} AS avatar_id FROM team_members m
+          LEFT JOIN users u ON u.id=m.user_id WHERE m.team_id=? ORDER BY m.joined_at,m.id`,
           [team.id],
         );
         const members = roster.map((row) => ({
           userId: String(row.user_id),
           username: String(row.username ?? ''),
+          avatarUrl: avatarUrl(row.avatar_id),
           role: String(row.role),
           realName: readEncryptedText(row.real_name),
           studentNumber: readEncryptedText(row.student_number) || null,
@@ -212,6 +225,7 @@ async function listTeams(search: URLSearchParams) {
               userId: captain.userId,
               username: captain.username,
               realName: captain.realName,
+              avatarUrl: captain.avatarUrl,
               studentNumber: captain.studentNumber,
             }
           : null;
@@ -307,6 +321,11 @@ export async function handleAdmin(request: Request, parts: string[], userId: str
     if (section === 'overview') return Response.json(await overview(), { headers });
     if (section === 'users') return Response.json(await listUsers(search), { headers });
     if (section === 'teams') return Response.json(await listTeams(search), { headers });
+  }
+  if (request.method === 'GET' && parts.length === 3 && section === 'users') {
+    const [user] = await people(z.uuid().parse(id));
+    if (!user) throw notFound();
+    return Response.json({ user: await userDetails(user) }, { headers });
   }
   if (
     request.method === 'POST' &&

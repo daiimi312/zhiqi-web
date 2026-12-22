@@ -11,6 +11,7 @@ import { unexpectedApiError } from './api-errors.ts';
 import { handleTeacherAdmin, TeacherAuthError } from './teacher-auth.ts';
 import { handleAccountAdmin } from './account-api.ts';
 import { AccountError, accountErrorResponse } from './account-identity.ts';
+import { handleAvatarReview } from './avatar-api.ts';
 
 const json = (body: unknown, status: number) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -22,6 +23,7 @@ export async function handleAdminApi(request: Request, parts: string[]) {
       return parts[1] === 'login' ? await loginAdmin(request) : await logoutAdmin(request);
     }
     const admin = await requireAdminSession(request);
+    if (parts[1] === 'avatars') return await handleAvatarReview(request, parts, admin);
     return (
       (await handleAccountAdmin(request, parts, admin.id)) ??
       (await handleAdmin(request, parts, admin.id)) ??

@@ -21,7 +21,7 @@ const globals = globalThis as unknown as {
   zhiqiLocal?: DatabaseSync;
   zhiqiReady?: { version: number; promise: Promise<void> };
 };
-const schemaVersion = 10;
+const schemaVersion = 11;
 // 为当前异步事务保存专用 MySQL 连接，不与并发请求共用事务状态。
 const connection = new AsyncLocalStorage<PoolConnection>();
 // 为当前异步请求保存已登录用户 ID，后续资料查询都从这里取归属。
@@ -102,8 +102,8 @@ async function raw(
 async function init() {
   // 集中声明账号、会话、验证码、限流、事项、索引和个人条件七张表。
   const statements = [
-    ...accountTables.map((statement) => statement + (useMysql() ? ' ENGINE=InnoDB' : '')),
     'CREATE TABLE IF NOT EXISTS users (id VARCHAR(36) PRIMARY KEY, username VARCHAR(40) NOT NULL UNIQUE, contact_hash VARCHAR(64) NOT NULL UNIQUE, contact TEXT NOT NULL, contact_verified INTEGER NOT NULL DEFAULT 0, password TEXT NOT NULL, created_at BIGINT)',
+    ...accountTables.map((statement) => statement + (useMysql() ? ' ENGINE=InnoDB' : '')),
     `CREATE TABLE IF NOT EXISTS teacher_applications (user_id VARCHAR(36) PRIMARY KEY, teacher_status VARCHAR(16) NOT NULL, school_email_hash VARCHAR(64) UNIQUE, real_name_hash VARCHAR(64), profile LONGTEXT, submitted_at BIGINT, review_deadline BIGINT, reviewed_at BIGINT, reviewed_by VARCHAR(36), reject_reason LONGTEXT${useMysql() ? ', INDEX teacher_expiry (teacher_status,review_deadline), INDEX teacher_review_queue (submitted_at,user_id), INDEX teacher_real_name (real_name_hash)' : ''})`,
     'CREATE TABLE IF NOT EXISTS account_email_locks (contact_hash VARCHAR(64) PRIMARY KEY)',
     'CREATE TABLE IF NOT EXISTS schema_migrations (id VARCHAR(64) PRIMARY KEY)',

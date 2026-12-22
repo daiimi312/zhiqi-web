@@ -1,5 +1,7 @@
 'use client';
 
+import UserAvatar from '../user-avatar';
+
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -641,7 +643,16 @@ export default function TeacherRosterTeamsPanel({
                     {rosterStudents.slice(0, 80).map((stu) => (
                       <tr key={stu.userId}>
                         <td>
-                          <strong>{stu.displayName || stu.realName}</strong>
+                          <span className="avatar-inline">
+                            <UserAvatar
+                              userId={stu.userId}
+                              username={stu.username}
+                              realName={stu.realName}
+                              avatarUrl={stu.avatarUrl}
+                              size="xs"
+                            />
+                            <strong>{stu.displayName || stu.realName}</strong>
+                          </span>
                         </td>
                         <td>@{stu.username}</td>
                         <td>
@@ -1077,7 +1088,14 @@ export default function TeacherRosterTeamsPanel({
                         return (
                           <li key={m.memberId} className="managed-team-member-row">
                             <div>
-                              <strong>
+                              <strong className="avatar-inline">
+                                <UserAvatar
+                                  userId={m.userId}
+                                  username={m.username}
+                                  realName={m.realName}
+                                  avatarUrl={m.avatarUrl}
+                                  size="xs"
+                                />
                                 {label}
                                 {m.role === 'leader' && (
                                   <Crown size={12} className="inline-crown" />

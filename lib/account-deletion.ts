@@ -20,6 +20,7 @@ import {
 } from './account-identity.ts';
 import { readJson } from './api-errors.ts';
 import { removedTeacher, removedStudent } from './account-schema.ts';
+import { drainAvatarFile, removeAccountAvatar } from './avatar-store.ts';
 import { detachAdvisedCompetitions } from './advised-competitions.ts';
 import { archiveCompetition } from './account-teams.ts';
 import type { MaterialItem } from './v2-types.ts';
@@ -538,6 +539,7 @@ async function cleanupAccount(userId: string) {
     ]);
     await queueMail(contact, '你的知期账号已完成注销。', now);
     await query('DELETE FROM account_deletions WHERE user_id=?', [userId]);
+    await removeAccountAvatar(userId);
     await query('DELETE FROM users WHERE id=?', [userId]);
     return true;
   });
@@ -590,6 +592,12 @@ export async function sweepAccountDeletions(send: Mail = sendVerificationEmail) 
   for (const item of files) {
     const folder = String(item.folder);
     const name = String(item.storage_name);
+    if (folder === 'avatars') {
+      await drainAvatarFile(name).catch(() => {
+        console.error('[account-deletion] avatar file cleanup deferred');
+      });
+      continue;
+    }
     if (
       !['uploads', 'imports'].includes(folder) ||
       name !== path.basename(name) ||

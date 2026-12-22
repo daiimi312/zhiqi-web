@@ -1,5 +1,7 @@
 'use client';
 
+import UserAvatar from '../user-avatar';
+
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
@@ -428,6 +430,25 @@ type UserIdentityModalProps = {
 };
 
 export function AdminUserIdentityModal({ user, onClose, onSaved }: UserIdentityModalProps) {
+  const [details, setDetails] = useState<AdminUserRow | null>(null);
+  const [detailError, setDetailError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/admin/users/${encodeURIComponent(user.id)}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const data = (await response.json()) as { user?: AdminUserRow; error?: string };
+        if (!response.ok || !data.user) throw new Error(data.error || '读取用户详情失败');
+        if (!controller.signal.aborted) setDetails(data.user);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted)
+          setDetailError(error instanceof Error ? error.message : '读取用户详情失败');
+      });
+    return () => controller.abort();
+  }, [user.id]);
   const isTeacher = user.identity?.role === 'teacher' || user.role === 'teacher';
   const profile = user.identity?.profile || {};
   const [orgs, setOrgs] = useState<OrganizationSchoolOption[]>([]);
@@ -498,7 +519,21 @@ export function AdminUserIdentityModal({ user, onClose, onSaved }: UserIdentityM
       <div className="modal account-security-modal">
         <div className="modal-header">
           <div>
-            <h2>更正身份资料 · @{user.username}</h2>
+            <h2 className="avatar-inline">
+              <UserAvatar
+                userId={user.id}
+                username={user.username}
+                realName={details?.realName ?? user.realName}
+                avatarUrl={details ? details.avatarUrl : user.avatarUrl}
+                size="md"
+              />
+              更正身份资料 · @{user.username}
+            </h2>
+            {detailError && (
+              <p role="status" className="subtle-note">
+                {detailError}
+              </p>
+            )}
             <p className="subtle-note">
               本次更正将覆写用户锁定的实名与组织资料，并永久写入管理员审计日志。
             </p>

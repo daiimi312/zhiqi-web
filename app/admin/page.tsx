@@ -9,7 +9,9 @@ function AdminPageContent() {
   const params = useSearchParams();
   const rawTab = params.get('tab');
   const initialTab: AdminNavKey =
-    rawTab === 'users' || rawTab === 'teachers' || rawTab === 'teams' ? rawTab : 'overview';
+    rawTab === 'users' || rawTab === 'teachers' || rawTab === 'teams' || rawTab === 'avatars'
+      ? rawTab
+      : 'overview';
   return <AdminConsole initialTab={initialTab} />;
 }
 

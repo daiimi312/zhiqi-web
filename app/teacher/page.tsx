@@ -1,5 +1,8 @@
 'use client';
 
+import UserAvatar, { OwnAvatar } from '../user-avatar';
+import type { AccountAvatarView } from '../v2-types';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
@@ -149,6 +152,17 @@ function formatTime(iso: string | null | undefined) {
 
 export default function TeacherConsolePage() {
   const [status, setStatus] = useState<ExtendedStatus | null>(null);
+  const avatarUserId = status?.user?.id;
+  const updateAvatar = useCallback(
+    (avatar: AccountAvatarView) => {
+      setStatus((current) =>
+        current?.user && current.user.id === avatarUserId
+          ? { ...current, user: { ...current.user, avatar } }
+          : current,
+      );
+    },
+    [avatarUserId],
+  );
   const [context, setContext] = useState<TeacherCompetitionContext | null>(null);
   const [workspaces, setWorkspaces] = useState<P1Workspace[]>([]);
   const [applyModalOpen, setApplyModalOpen] = useState(false);
@@ -1086,7 +1100,6 @@ export default function TeacherConsolePage() {
   const username = context?.user?.username || status.user.username;
   const teacherRealName = status.identity?.profile?.realName || '';
   const teacherUuid = context?.user?.id || status.user.id || '';
-  const userInitial = (teacherRealName || username || '师').slice(0, 1).toUpperCase();
   const isPendingTeacher = teacherStatus === 'pending';
 
   function openCompetitionManagement(competitionId?: string) {
@@ -1157,7 +1170,21 @@ export default function TeacherConsolePage() {
                       <td>
                         <strong>{tName}</strong>
                       </td>
-                      <td>{leaderDisplay}</td>
+                      <td>
+                        {leaderDisplay !== '—' ? (
+                          <span className="avatar-inline">
+                            <UserAvatar
+                              userId={team.leader?.userId}
+                              realName={leaderDisplay}
+                              avatarUrl={team.leader?.avatarUrl ?? team.leaderAvatarUrl}
+                              size="xs"
+                            />
+                            {leaderDisplay}
+                          </span>
+                        ) : (
+                          leaderDisplay
+                        )}
+                      </td>
                       <td>{team.memberCount ?? 0} 人</td>
                       <td>
                         {joined.length ? joined.map((c) => c.name).join('、') : '暂未入赛'}
@@ -1219,7 +1246,7 @@ export default function TeacherConsolePage() {
     );
   }
 
-  return (
+  const content = (
     <div className="app-shell teacher-workspace-shell">
       {mobileMenuOpen && (
         <div className="teacher-mobile-mask" onClick={() => setMobileMenuOpen(false)} />
@@ -1307,7 +1334,14 @@ export default function TeacherConsolePage() {
         <div className="teacher-sidebar-footer">
           <div className="profile teacher-profile-card">
             <div className="profile-header">
-              <div className="profile-avatar">{userInitial}</div>
+              <UserAvatar
+                userId={status.user.id}
+                realName={teacherRealName}
+                username={username}
+                avatarUrl={status.user.avatar?.url}
+                status={status.user.avatar?.status ?? 'none'}
+                size="lg"
+              />
               <div className="profile-identity">
                 <div className="profile-name-row">
                   <strong>{teacherRealName || username}</strong>
@@ -1815,7 +1849,15 @@ export default function TeacherConsolePage() {
                                       <td>
                                         <div className="teacher-team-cell">
                                           <strong>{team.teamName}</strong>
-                                          <span className="subtle-note">
+                                          <span className="subtle-note avatar-inline">
+                                            {team.leader && (
+                                              <UserAvatar
+                                                userId={team.leader.userId}
+                                                realName={team.leader.realName}
+                                                avatarUrl={team.leader.avatarUrl}
+                                                size="xs"
+                                              />
+                                            )}
                                             {team.hasLeader === false || !team.leaderName
                                               ? '暂无队长'
                                               : `队长：${team.leaderName}${
@@ -1830,7 +1872,14 @@ export default function TeacherConsolePage() {
                                         <div className="teacher-member-pills">
                                           {team.members.map((m) => (
                                             <div key={m.memberId} className="teacher-member-line">
-                                              <span>
+                                              <span className="avatar-inline">
+                                                <UserAvatar
+                                                  userId={m.userId}
+                                                  username={m.username}
+                                                  realName={m.realName}
+                                                  avatarUrl={m.avatarUrl}
+                                                  size="xs"
+                                                />
                                                 {m.displayName || m.realName}
                                                 {m.studentNumber ? `(${m.studentNumber})` : ''}
                                                 {m.role === 'leader' ? '·队长' : ''}
@@ -2451,7 +2500,16 @@ export default function TeacherConsolePage() {
                                   <span className="pill-soft">v{item.version}</span>
                                 </div>
                                 <div className="teacher-review-card-meta">
-                                  <span>队长：{item.leaderName || '—'}</span>
+                                  <span className="avatar-inline">
+                                    {item.leaderName && (
+                                      <UserAvatar
+                                        realName={item.leaderName}
+                                        avatarUrl={item.leaderAvatarUrl}
+                                        size="xs"
+                                      />
+                                    )}
+                                    队长：{item.leaderName || '—'}
+                                  </span>
                                   <span>所属通知：{item.noticeTitle}</span>
                                   <span>提交时间：{formatTime(item.submittedAt)}</span>
                                   <span>批注：{item.annotationCount} 条</span>
@@ -2650,6 +2708,10 @@ export default function TeacherConsolePage() {
       {passwordOpen && <TeacherPassword onClose={() => setPasswordOpen(false)} />}
       <AccountSecurityDialog
         open={securityOpen}
+        userId={status.user.id}
+        avatar={status.user.avatar}
+        canUploadAvatar={teacherStatus === 'verified' && !status.user.isAdmin}
+        onAvatarChanged={updateAvatar}
         username={username}
         identity={status.identity}
         isAdmin={status.user.isAdmin}
@@ -2673,5 +2735,10 @@ export default function TeacherConsolePage() {
         }}
       />
     </div>
+  );
+  return (
+    <OwnAvatar.Provider value={{ userId: status.user.id, avatar: status.user.avatar }}>
+      {content}
+    </OwnAvatar.Provider>
   );
 }

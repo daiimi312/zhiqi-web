@@ -1,5 +1,8 @@
 'use client';
 
+import AvatarReviewPanel from './avatar-review-panel';
+import UserAvatar from '../user-avatar';
+
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
@@ -14,6 +17,7 @@ import {
   Cpu,
   Edit3,
   GraduationCap,
+  ImageIcon,
   KeyRound,
   LayoutDashboard,
   LoaderCircle,
@@ -60,7 +64,7 @@ import {
 } from './admin-account-panels';
 
 export type AdminNavKey =
-  'overview' | 'organizations' | 'users' | 'teachers' | 'teams' | 'deletions';
+  'overview' | 'organizations' | 'users' | 'teachers' | 'avatars' | 'teams' | 'deletions';
 type TeacherFilterStatus = 'pending' | 'verified' | 'rejected' | 'expired' | 'all';
 
 const navItems: {
@@ -92,6 +96,12 @@ const navItems: {
     label: '教师授权',
     desc: '审核学校邮箱认证申请（7 个工作日内处理），记录通过与驳回原因',
     icon: UserCheck,
+  },
+  {
+    key: 'avatars',
+    label: '头像审核',
+    desc: '查看头像审核队列与私有预览，提交驳回原因',
+    icon: ImageIcon,
   },
   {
     key: 'teams',
@@ -149,6 +159,7 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
 
   // 用户管理
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [avatarRevision, setAvatarRevision] = useState(0);
   const [identityEditUser, setIdentityEditUser] = useState<AdminUserRow | null>(null);
   const [usersCursor, setUsersCursor] = useState<string | null>(null);
   const [usersLoading, setUsersLoading] = useState(false);
@@ -414,6 +425,7 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
     else if (activeNav === 'users') await loadUsers();
     else if (activeNav === 'teachers') await loadApplications(teacherFilter);
     else if (activeNav === 'teams') await loadTeams();
+    else if (activeNav === 'avatars') setAvatarRevision((value) => value + 1);
   }
 
   async function handleApprove(app: AdminTeacherApplication) {
@@ -570,7 +582,6 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
 
   const currentNavMeta = navItems.find((item) => item.key === activeNav) || navItems[0];
   const anyLoading = overviewLoading || usersLoading || appsLoading || teamsLoading;
-  const userInitial = (status?.user?.username || '管').slice(0, 1).toUpperCase();
 
   return (
     <div className="app-shell teacher-workspace-shell admin-console-shell">
@@ -633,7 +644,7 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
         <div className="teacher-sidebar-footer">
           <div className="profile teacher-profile-card">
             <div className="profile-header">
-              <div className="profile-avatar">{userInitial}</div>
+              <UserAvatar userId={status?.user?.id} username={status?.user?.username} size="lg" />
               <div className="profile-identity">
                 <div className="profile-name-row">
                   <strong>{status?.user?.username}</strong>
@@ -826,7 +837,10 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                               {overview.recentUsers.map((u) => (
                                 <tr key={u.id}>
                                   <td>
-                                    <strong>@{u.username}</strong>
+                                    <span className="avatar-inline">
+                                      <UserAvatar userId={u.id} username={u.username} size="sm" />
+                                      <strong>@{u.username}</strong>
+                                    </span>
                                   </td>
                                   <td>{roleLabel(u.role, u.isAdmin, u.teacherStatus)}</td>
                                   <td>
@@ -943,7 +957,16 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                               <tr key={u.id}>
                                 <td>
                                   <div className="teacher-team-cell">
-                                    <strong>@{u.username}</strong>
+                                    <span className="avatar-inline">
+                                      <UserAvatar
+                                        userId={u.id}
+                                        username={u.username}
+                                        realName={u.realName}
+                                        avatarUrl={u.avatarUrl}
+                                        size="sm"
+                                      />
+                                      <strong>@{u.username}</strong>
+                                    </span>
                                     <code className="admin-uuid-mini" title={u.id}>
                                       {u.id}
                                     </code>
@@ -1341,7 +1364,12 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
                                   <td>
                                     <strong>{team.name}</strong>
                                   </td>
-                                  <td>{leaderText}</td>
+                                  <td>
+                                    <span className="avatar-inline">
+                                      {team.leader && <UserAvatar {...team.leader} size="xs" />}
+                                      {leaderText}
+                                    </span>
+                                  </td>
                                   <td>{team.memberCount} 人</td>
                                   <td>
                                     {team.teachers.length === 0 ? (
@@ -1458,6 +1486,20 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
               </section>
             )}
 
+            {activeNav === 'avatars' && (
+              <AvatarReviewPanel
+                revision={avatarRevision}
+                onUnauthorized={redirectAdminLogin}
+                onRejected={(userId) => {
+                  setUsers((users) =>
+                    users.map((user) => (user.id === userId ? { ...user, avatarUrl: null } : user)),
+                  );
+                  setIdentityEditUser((user) =>
+                    user?.id === userId ? { ...user, avatarUrl: null } : user,
+                  );
+                }}
+              />
+            )}
             {activeNav === 'organizations' && <AdminOrganizationsPanel />}
 
             {activeNav === 'deletions' && <AdminDeletionsArchivesPanel />}

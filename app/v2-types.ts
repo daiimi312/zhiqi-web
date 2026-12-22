@@ -114,6 +114,8 @@ export type P1Task = Task & {
 export type WorkspaceMember = {
   memberId: string;
   userId: string;
+  username?: string;
+  avatarUrl?: string | null;
   role: MembershipRole;
   displayName: string;
   joinedAt: string;
@@ -180,6 +182,7 @@ export type CompetitionSummary = {
 export type TeamAdvisor = {
   userId: string;
   username?: string;
+  avatarUrl?: string | null;
   realName?: string;
   department?: string;
   addedAt: string;
@@ -191,10 +194,12 @@ export type AdvisedTeamSummary = {
   name?: string;
   teamName?: string;
   leaderName?: string;
+  leaderAvatarUrl?: string | null;
   leader?: {
     userId?: string;
     username?: string;
     realName?: string;
+    avatarUrl?: string | null;
     studentNumber?: string | null;
   } | null;
   memberCount?: number;
@@ -204,7 +209,7 @@ export type AdvisedTeamSummary = {
 };
 
 export type TeacherCompetitionContext = {
-  user: { id: string; username: string; isAdmin: boolean };
+  user: { id: string; username: string; avatarUrl?: string | null; isAdmin: boolean };
   capabilities: { canCreateCompetition: boolean; canPublish: boolean };
   competitions: CompetitionSummary[];
   advisedTeams?: AdvisedTeamSummary[];
@@ -256,6 +261,7 @@ export type TeamMember = {
   memberId?: string;
   userId: string;
   username?: string;
+  avatarUrl?: string | null;
   role: 'leader' | 'member';
   realName: string;
   displayName?: string;
@@ -392,6 +398,7 @@ export type TeacherTeamMemberDrilldown = {
   memberId: string;
   userId?: string;
   username?: string;
+  avatarUrl?: string | null;
   realName: string;
   displayName?: string;
   className?: string | null;
@@ -428,6 +435,7 @@ export type TeacherCompetitionTeamRow = {
     memberId?: string;
     userId?: string;
     realName: string;
+    avatarUrl?: string | null;
     studentNumber: string | null;
   } | null;
   leaderName: string;
@@ -452,6 +460,7 @@ export type TeacherReviewQueueSubmission = {
   teamId: string;
   teamName: string;
   leaderName: string;
+  leaderAvatarUrl?: string | null;
   noticeId: string;
   noticeTitle: string;
   submittedAt: string;
@@ -462,6 +471,15 @@ export type TeacherReviewQueueSubmission = {
 
 /* ---------------- 教师学校邮箱认证与管理员审核 DTO ---------------- */
 
+export type AvatarReviewStatus = 'none' | 'pending' | 'approved' | 'rejected';
+
+export type AccountAvatarView = {
+  status: AvatarReviewStatus;
+  url: string | null;
+  note: string | null;
+  submittedAt?: number;
+};
+
 export type TeacherAuthStatus = 'none' | 'pending' | 'verified' | 'rejected' | 'expired';
 
 export type TeacherStatusUser = NonNullable<Status['user']> & {
@@ -469,6 +487,7 @@ export type TeacherStatusUser = NonNullable<Status['user']> & {
   teacherReviewDeadline?: string | null;
   teacherRejectReason?: string | null;
   isAdmin?: boolean;
+  avatar?: AccountAvatarView | null;
 };
 
 export type ExtendedStatus = Omit<Status, 'user'> & {
@@ -555,6 +574,7 @@ export type AdminOverviewStats = {
 export type AdminRecentUser = {
   id: string;
   username: string;
+  avatarUrl?: string | null;
   role: string;
   isAdmin?: boolean;
   teacherStatus: TeacherAuthStatus;
@@ -569,6 +589,7 @@ export type AdminOverviewResponse = {
 export type AdminUserRow = {
   id: string;
   username: string;
+  avatarUrl?: string | null;
   role: string;
   isAdmin: boolean;
   teacherStatus: TeacherAuthStatus;
@@ -589,6 +610,7 @@ export type AdminTeamMemberBrief = {
   id?: string;
   userId?: string;
   username?: string;
+  avatarUrl?: string | null;
   role?: 'leader' | 'member' | string;
   realName?: string;
   studentNumber?: string | null;
@@ -604,6 +626,7 @@ export type AdminTeamRow = {
     userId?: string;
     username?: string;
     realName?: string;
+    avatarUrl?: string | null;
     studentNumber?: string | null;
   } | null;
   memberCount: number;
@@ -615,6 +638,26 @@ export type AdminTeamRow = {
 export type AdminTeamsListResponse = {
   teams: AdminTeamRow[];
   nextCursor?: string | null;
+};
+
+export type AdminAvatarQueueStatus = 'pending' | 'approved' | 'rejected';
+
+export type AdminAvatarReviewItem = {
+  id: string;
+  userId: string;
+  username: string;
+  realName: string;
+  status: AdminAvatarQueueStatus;
+  submittedAt: number;
+  reviewedAt: number | null;
+  reviewerName: string | null;
+  reviewReason: string | null;
+  previewUrl: string | null;
+};
+
+export type AdminAvatarsListResponse = {
+  items: AdminAvatarReviewItem[];
+  nextCursor: string | null;
 };
 
 /** 仅用于展示服务端返回的截止日期（北京时间 YYYY-MM-DD），不在前端自行计算截止时间。 */
@@ -732,6 +775,7 @@ export type AccountNotificationsResponse = {
 export type RosterStudent = {
   userId: string;
   username: string;
+  avatarUrl?: string | null;
   realName: string;
   studentNumber: string;
   classId: string | null;

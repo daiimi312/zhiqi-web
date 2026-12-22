@@ -13,6 +13,7 @@
 |---|---|---|---|
 | GET | `/api/admin/overview` | 无 | `{stats,recentUsers}` |
 | GET | `/api/admin/users` | `role=student\|teacher\|admin\|all`、可选 `status`、`q`、`cursor`、`limit` | `{users,nextCursor}` |
+| GET | `/api/admin/users/:userId` | 已登录管理员 | `{user}`，包含 `avatarUrl` |
 | GET | `/api/admin/teams` | 可选 `q`、`cursor`、`limit` | `{teams,nextCursor}` |
 | POST | `/api/admin/teachers/:userId/grant` | `{note?}` | `{teacherStatus:"verified",reviewedAt}` |
 | POST | `/api/admin/teachers/:userId/revoke` | `{reason?}` | `{teacherStatus:"rejected",reviewedAt}` |

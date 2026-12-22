@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { approvedAvatarIdFor, avatarUrl } from './avatar-store.ts';
 import { decodeStored, unseal } from './crypto.ts';
 import { isSiteAdministrator } from './installation.ts';
 import { query } from './store.ts';
@@ -26,16 +27,17 @@ export function readTeacherProfile(value: unknown): TeacherProfile {
   }
 }
 
-export async function teamTeachers(teamId: string) {
+export async function teamTeachers(teamId: string, viewerId?: string) {
   const rows = await query(
-    `SELECT u.id,u.username,ta.profile,t.added_at FROM team_teachers t
+    `SELECT u.id,u.username,ta.profile,t.added_at,${approvedAvatarIdFor('u.id', Boolean(viewerId))} AS avatar_id FROM team_teachers t
      INNER JOIN users u ON u.id=t.teacher_user_id LEFT JOIN teacher_applications ta ON ta.user_id=u.id
      WHERE t.team_id=? ORDER BY t.added_at,u.id`,
-    [teamId],
+    viewerId ? [viewerId, teamId] : [teamId],
   );
   return rows.map((row) => ({
     userId: String(row.id),
     username: String(row.username),
+    avatarUrl: avatarUrl(row.avatar_id),
     realName: readTeacherProfile(row.profile).realName || String(row.username),
     addedAt: isoDate(row.added_at),
   }));
@@ -71,23 +73,27 @@ export async function addTeamTeacher(teamId: string, actorId: string, body: unkn
     'SELECT teacher_user_id FROM team_teachers WHERE team_id=? AND teacher_user_id=?',
     [teamId, teacherUuid],
   );
-  if (existing) return { teachers: await teamTeachers(teamId) };
+  if (existing) return { teachers: await teamTeachers(teamId, actorId) };
   await query(
     `${process.env.DATABASE_URL ? 'INSERT IGNORE' : 'INSERT OR IGNORE'} INTO team_teachers (team_id,teacher_user_id,added_by,added_at) VALUES (?,?,?,?)`,
     [teamId, teacherUuid, actorId, Date.now()],
   );
   await detachAdvisedCompetitions(teamId);
-  return { teachers: await teamTeachers(teamId) };
+  return { teachers: await teamTeachers(teamId, actorId) };
 }
 
 export async function advisedTeams(userId: string) {
   const rows = await query(
     `SELECT t.id,t.name,tt.added_at,
        (SELECT COUNT(*) FROM team_members m WHERE m.team_id=t.id) AS member_count,
-       (SELECT leader_member.real_name FROM team_members leader_member WHERE leader_member.team_id=t.id AND leader_member.role='leader' LIMIT 1) AS leader_name
+       leader_member.real_name AS leader_name,
+       ${approvedAvatarIdFor('leader_member.user_id', true)} AS leader_avatar_id
      FROM team_teachers tt INNER JOIN teams t ON t.id=tt.team_id AND t.dissolved_at IS NULL
+     LEFT JOIN team_members leader_member ON leader_member.id=(
+       SELECT tm.id FROM team_members tm WHERE tm.team_id=t.id AND tm.role='leader' LIMIT 1
+     )
      WHERE tt.teacher_user_id=? ORDER BY tt.added_at DESC,t.id`,
-    [userId],
+    [userId, userId],
   );
   return Promise.all(
     rows.map(async (row) => ({
@@ -95,6 +101,7 @@ export async function advisedTeams(userId: string) {
       name: String(row.name),
       memberCount: Number(row.member_count),
       leaderName: row.leader_name ? unseal(String(row.leader_name)).toString() : '',
+      leaderAvatarUrl: avatarUrl(row.leader_avatar_id),
       addedAt: isoDate(row.added_at),
       competitions: await teamCompetitions(String(row.id)),
     })),

@@ -23,6 +23,7 @@ import { competitionManagerParams, managesCompetition } from './advised-competit
 import { teacherStatusFor } from './teacher-auth.ts';
 import { rateLimit } from './auth.ts';
 import { query, refreshWorkspaceRostersForTeam } from './store.ts';
+import { approvedAvatarIdFor, avatarUrl } from './avatar-store.ts';
 
 const conflict = (code: string, message: string, details?: unknown) =>
   new AccountError(message, 409, code, details);
@@ -40,6 +41,7 @@ const limitSchema = z.number().int().min(1).max(100);
 export const legacyTeamMemberLimit = 100;
 type Student = Omit<Awaited<ReturnType<typeof visibleMember>>, 'studentNumber'> & {
   studentNumber: string;
+  avatarUrl: string | null;
 };
 type TeamRule = { competitionId: string; memberLimit: number; archived: boolean };
 type Notification =
@@ -329,7 +331,8 @@ async function rosterClasses(departmentId: string) {
 
 async function studentRows(where: string, params: string[], includePending = false) {
   const rows = await query(
-    `SELECT i.user_id,i.complete,i.body,u.username,d.user_id AS pending_id
+    `SELECT i.user_id,i.complete,i.body,u.username,d.user_id AS pending_id,
+      ${approvedAvatarIdFor('i.user_id')} AS avatar_id
     FROM account_identities i JOIN users u ON u.id=i.user_id
     LEFT JOIN teacher_applications a ON a.user_id=u.id LEFT JOIN account_deletions d ON d.user_id=u.id
     WHERE a.user_id IS NULL AND ${where}
@@ -339,9 +342,13 @@ async function studentRows(where: string, params: string[], includePending = fal
   return rows;
 }
 
-async function rosterStudent(row: Record<string, unknown>): Promise<Student> {
+async function rosterStudent(row: Record<string, unknown>, showAvatar = true): Promise<Student> {
   const profile = decodeStored<{ studentNumber: string }>(row.body);
-  return { ...(await visibleMember(row)), studentNumber: profile.studentNumber };
+  return {
+    ...(await visibleMember(row)),
+    studentNumber: profile.studentNumber,
+    avatarUrl: showAvatar ? avatarUrl(row.avatar_id) : null,
+  };
 }
 
 export async function teacherRoster(userId: string, search: URLSearchParams) {
@@ -362,7 +369,10 @@ export async function teacherRoster(userId: string, search: URLSearchParams) {
     organizationHash(context.schoolId),
     hash,
   ]);
-  return { classes, students: disambiguate(await Promise.all(rows.map(rosterStudent))) };
+  return {
+    classes,
+    students: disambiguate(await Promise.all(rows.map((row) => rosterStudent(row)))),
+  };
 }
 
 async function selectionPreview(
@@ -423,7 +433,7 @@ async function selectionPreview(
         await checkTeamEntry(teamId, userId);
         await checkTeamStudentNumber(teamId, profile.studentNumber ?? '');
       } else await checkParticipation(competitionId, userId, teamId);
-      students.push(await rosterStudent(row));
+      students.push(await rosterStudent(row, status === 'verified'));
     } catch (error) {
       if (!(error instanceof AccountError)) throw error;
       conflicts.push({ studentNumber: profile.studentNumber ?? '', code: error.code });
@@ -502,7 +512,10 @@ async function checkTeamStudentNumber(teamId: string, studentNumber: string) {
   if (duplicate) throw conflict('ALREADY_MEMBER', '该学号已加入此队伍');
 }
 
-async function insertMember(teamId: string, student: Student) {
+async function insertMember(
+  teamId: string,
+  student: Pick<Student, 'userId' | 'realName' | 'studentNumber'>,
+) {
   const id = randomUUID();
   await query(
     `INSERT INTO team_members (id,team_id,user_id,role,real_name,student_number,student_number_hash,joined_at)
@@ -520,15 +533,18 @@ async function insertMember(teamId: string, student: Student) {
   return id;
 }
 
-export async function teamMembers(teamId: string) {
+export async function teamMembers(teamId: string, viewerId?: string) {
   const rows = await query(
-    'SELECT id,user_id,role,real_name,student_number,joined_at FROM team_members WHERE team_id=? ORDER BY joined_at,id',
-    [teamId],
+    `SELECT m.id,m.user_id,m.role,m.real_name,m.student_number,m.joined_at,
+    ${approvedAvatarIdFor('m.user_id', Boolean(viewerId))} AS avatar_id
+    FROM team_members m WHERE m.team_id=? ORDER BY m.joined_at,m.id`,
+    viewerId ? [viewerId, teamId] : [teamId],
   );
   return disambiguate(
     await Promise.all(
       rows.map(async (row) => ({
         ...(await visibleMember(row)),
+        avatarUrl: avatarUrl(row.avatar_id),
         id: String(row.id),
         memberId: String(row.id),
         role: String(row.role),
@@ -538,10 +554,10 @@ export async function teamMembers(teamId: string) {
   );
 }
 
-async function teacherTeamView(teamId: string, competitionId?: string) {
+async function teacherTeamView(teamId: string, viewerId: string, competitionId?: string) {
   const [team] = await query('SELECT id,name FROM teams WHERE id=?', [teamId]);
   const rule = await teamRule(teamId);
-  const members = await teamMembers(teamId);
+  const members = await teamMembers(teamId, viewerId);
   const leader = members.find((member) => member.role === 'leader') ?? null;
   return {
     id: teamId,
@@ -607,7 +623,7 @@ async function updateLeader(
   if (next) await requireAccountActive(String(next.user_id));
   const previousId = previous && String(previous.user_id);
   const nextId = next && String(next.user_id);
-  if (previousId === nextId) return teacherTeamView(teamId);
+  if (previousId === nextId) return teacherTeamView(teamId, actorId);
   await query("UPDATE team_members SET role='member' WHERE team_id=? AND role='leader'", [teamId]);
   if (nextId)
     await query("UPDATE team_members SET role='leader' WHERE team_id=? AND user_id=?", [
@@ -621,7 +637,7 @@ async function updateLeader(
     ]);
   await refreshWorkspaceRostersForTeam(teamId);
   await notifyLeaderChange(teamId, actorId, previousId, nextId);
-  return teacherTeamView(teamId);
+  return teacherTeamView(teamId, actorId);
 }
 
 export async function removeTeacherTeam(
@@ -826,7 +842,7 @@ export async function handleAccountTeams(request: Request, parts: string[], user
             group,
             input.memberLimit,
           );
-        teams.push(await teacherTeamView(id));
+        teams.push(await teacherTeamView(id, userId));
       }
       return accountJson({ teams }, 201);
     }
@@ -865,14 +881,14 @@ export async function handleAccountTeams(request: Request, parts: string[], user
         selection,
         rule.memberLimit,
       );
-      return accountJson({ team: await teacherTeamView(teamId, competitionId) });
+      return accountJson({ team: await teacherTeamView(teamId, userId, competitionId) });
     }
     if (leader) {
       const input = z.object({ memberId: z.uuid().nullable() }).strict().parse(body);
       return accountJson({ team: await updateLeader(teamId, userId, input.memberId, false) });
     }
     if (remind) {
-      const team = await teacherTeamView(teamId);
+      const team = await teacherTeamView(teamId, userId);
       if (team.hasLeader) throw conflict('LEADER_EXISTS', '已有队长');
       let notified = 0;
       for (const member of team.members) {
@@ -927,11 +943,11 @@ export async function handleAccountTeams(request: Request, parts: string[], user
       );
       await refreshWorkspaceRostersForTeam(input.targetTeamId);
       return accountJson({
-        team: await teacherTeamView(teamId, competitionId),
-        targetTeam: await teacherTeamView(input.targetTeamId, competitionId),
+        team: await teacherTeamView(teamId, userId, competitionId),
+        targetTeam: await teacherTeamView(input.targetTeamId, userId, competitionId),
       });
     }
     await notifyTeamMemberRemoval(teamId, studentId, userId, competitionId);
-    return accountJson({ team: await teacherTeamView(teamId, competitionId) });
+    return accountJson({ team: await teacherTeamView(teamId, userId, competitionId) });
   });
 }

@@ -79,6 +79,13 @@ import {
   requireCompleteIdentity,
 } from '@/lib/account-identity';
 import { handleAccountTeams, leaderRequired } from '@/lib/account-teams';
+import {
+  avatarUnauthorized,
+  handleAvatarReview,
+  handleOwnAvatar,
+  ownAvatar,
+  servePublicAvatar,
+} from '@/lib/avatar-api';
 
 // 接口依赖文件系统、数据库和系统解析工具，必须运行在 Node.js 环境。
 export const runtime = 'nodejs';
@@ -141,6 +148,8 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
     }
     if (resource === 'organizations' && parts.length === 1 && method === 'GET')
       return json(await publicOrganizations());
+    if (resource === 'avatars') return await servePublicAvatar(request, parts);
+    if (resource === 'reviewer') return await handleAvatarReview(request, parts);
     // 注册或登录前也能了解数据处理方式；该接口不提供任何用户资料或配置秘密。
     if (resource === 'privacy' && parts.length === 1) {
       if (method !== 'GET') return json({ error: '请求方法不支持' }, 405);
@@ -168,6 +177,7 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
           ? {
               ...user,
               isAdmin: await isSiteAdministrator(user.id),
+              avatar: await ownAvatar(user.id),
               ...(await teacherStatusFor(user.id)),
             }
           : null,
@@ -189,6 +199,10 @@ async function handler(request: Request, context: { params: Promise<{ parts: str
       return await handleModelSettings(request);
     // 身份仅从有效会话读取，不能采信客户端指定的用户 ID。
     const user = await currentUser(request);
+    if (resource === 'account' && id === 'avatar') {
+      if (!user) throw avatarUnauthorized();
+      return await handleOwnAvatar(request, parts, user.id);
+    }
     // 未登录时立即停止，不进入任何事项、文件或个人资料查询。
     if (!user) throw new AuthError();
     const accountResponse = await handleAccountApi(request, parts, user.id);

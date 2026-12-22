@@ -12,6 +12,54 @@ export async function readJson(request: Request): Promise<unknown> {
   }
 }
 
+export async function readBoundedForm(
+  request: Request,
+  limit: number,
+  tooLarge: () => Error,
+  invalid: () => Error,
+  { deadlineMs, missing = invalid }: { deadlineMs?: number; missing?: () => Error } = {},
+) {
+  if (Number(request.headers.get('content-length')) > limit) throw tooLarge();
+  const contentType = request.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().startsWith('multipart/form-data') || !request.body)
+    throw missing();
+  const reader = request.body.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  async function read() {
+    for (;;) {
+      const { value, done } = await reader.read().catch(() => {
+        throw invalid();
+      });
+      if (done) break;
+      size += value.length;
+      if (size > limit) throw tooLarge();
+      parts.push(value);
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await (deadlineMs
+      ? Promise.race([
+          read(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(invalid()), deadlineMs);
+          }),
+        ])
+      : read());
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
+  try {
+    return await new Response(new Uint8Array(Buffer.concat(parts)), {
+      headers: { 'Content-Type': contentType },
+    }).formData();
+  } catch {
+    throw invalid();
+  }
+}
+
 // An exact list protects against leaking upstream or database messages that happen to contain Chinese.
 const businessErrors = new Map<string, number>([
   ['请先登录', 401],
@@ -79,7 +127,7 @@ export function knownBusinessError(error: unknown) {
 }
 
 const routeWords = new Set(
-  'api mobile auth status code setup login logout register register-teacher reset-password change-password recover-username admin teacher teachers review apply classes competitions teams invitations members mine join leave transfer-leader notices dashboard students review-queue claim confirm collaborators templates from-template workspaces documents imports voice-notes audio retry files pages materials verification tasks packs annotations exports export submit ask reanalyze fields profile eligibility calendar privacy settings mail model adopt-plan'.split(
+  'api mobile auth status code setup login logout register register-teacher reset-password change-password recover-username admin teacher teachers review apply classes competitions teams invitations members mine join leave transfer-leader notices dashboard students review-queue claim confirm collaborators templates from-template workspaces documents imports voice-notes audio retry files pages materials verification tasks packs annotations exports export submit ask reanalyze fields profile eligibility calendar privacy settings mail model adopt-plan account avatar avatars preview reviewer content'.split(
     ' ',
   ),
 );

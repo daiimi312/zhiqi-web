@@ -39,6 +39,22 @@ export const accountTables = [
   'CREATE TABLE IF NOT EXISTS account_deletions (user_id VARCHAR(36) PRIMARY KEY, requested_at BIGINT NOT NULL, delete_at BIGINT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS account_cleanup_files (folder VARCHAR(16) NOT NULL, storage_name VARCHAR(180) NOT NULL, PRIMARY KEY (folder,storage_name))',
   'CREATE TABLE IF NOT EXISTS account_deletion_mail (id VARCHAR(36) PRIMARY KEY, body LONGTEXT NOT NULL, next_attempt BIGINT NOT NULL, expires_at BIGINT NOT NULL)',
+  `CREATE TABLE IF NOT EXISTS account_avatars (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) NOT NULL UNIQUE,
+    storage_name VARCHAR(64),
+    mime VARCHAR(24) NOT NULL,
+    byte_size INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    status VARCHAR(12) NOT NULL CHECK (status IN ('pending','approved','rejected')),
+    submitted_at BIGINT NOT NULL,
+    reviewed_at BIGINT,
+    reviewer_id VARCHAR(36),
+    reviewer_name VARCHAR(160),
+    review_reason LONGTEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
 ];
 
 type Execute = (
@@ -56,6 +72,7 @@ export async function migrateAccountSchema(execute: Execute, mysql: boolean) {
     ['teacher_teams_competition', 'teacher_created_teams', 'competition_id'],
     ['account_notification_user', 'account_notifications', 'user_id,read_at,created_at'],
     ['account_deletion_due', 'account_deletions', 'delete_at'],
+    ['account_avatar_review_queue', 'account_avatars', 'status,submitted_at,id'],
   ];
   for (const [index, table, columns] of indexes) {
     if (mysql) {

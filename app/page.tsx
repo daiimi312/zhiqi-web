@@ -1,5 +1,8 @@
 'use client';
 
+import UserAvatar, { OwnAvatar } from './user-avatar';
+import type { AccountAvatarView } from './v2-types';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
@@ -507,6 +510,8 @@ function WorkspaceHome({
   status: ExtendedStatus;
   onSessionChanged: () => Promise<void>;
 }) {
+  const [updatedAvatar, setUpdatedAvatar] = useState<AccountAvatarView | null>(null);
+  const avatar = updatedAvatar ?? status.user?.avatar;
   // 仅保存当前登录账号可访问的事项（本人拥有 + 已加入协作），账号切换时整体卸载重建。
   const [workspaces, setWorkspaces] = useState<P1Workspace[]>([]);
   // 当前账号个人条件由服务器读取，初始不填默认学历等资料。
@@ -1050,7 +1055,7 @@ function WorkspaceHome({
     );
   }
 
-  return (
+  const content = (
     <div className="app-shell">
       {/* 小屏导航展开时提供遮罩，点击遮罩仅关闭菜单。 */}
       {mobileNav && (
@@ -1224,7 +1229,14 @@ function WorkspaceHome({
         <div className="sidebar-bottom">
           <div className="profile">
             <div className="profile-user">
-              <span className="avatar">{status.user?.username.slice(0, 1).toUpperCase()}</span>
+              <UserAvatar
+                userId={status.user?.id}
+                username={status.user?.username}
+                realName={status.identity?.profile?.realName}
+                avatarUrl={avatar?.url}
+                status={avatar?.status ?? 'none'}
+                size="md"
+              />
               <div className="profile-info">
                 <div className="profile-name-row">
                   <strong>{status.identity?.profile?.realName || status.user?.username}</strong>
@@ -2887,6 +2899,15 @@ function WorkspaceHome({
       )}
       <AccountSecurityDialog
         open={securityDialog}
+        userId={status.user?.id}
+        avatar={avatar}
+        onAvatarChanged={setUpdatedAvatar}
+        canUploadAvatar={
+          !status.user?.isAdmin &&
+          (!status.user?.teacherStatus ||
+            status.user.teacherStatus === 'none' ||
+            status.user.teacherStatus === 'verified')
+        }
         username={status.user?.username || ''}
         identity={status.identity}
         isAdmin={status.user?.isAdmin}
@@ -3197,5 +3218,8 @@ function WorkspaceHome({
         </div>
       )}
     </div>
+  );
+  return (
+    <OwnAvatar.Provider value={{ userId: status.user?.id, avatar }}>{content}</OwnAvatar.Provider>
   );
 }

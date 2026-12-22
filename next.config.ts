@@ -8,6 +8,7 @@ const config: NextConfig = {
   serverExternalPackages: [
     'pdfjs-dist',
     '@napi-rs/canvas',
+    'sharp',
     'tesseract.js',
     '@tesseract.js-data/chi_sim',
     '@tesseract.js-data/eng',
