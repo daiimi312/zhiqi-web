@@ -4,7 +4,7 @@ import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import sharp from 'sharp';
 
 const directory = await mkdtemp(path.join(tmpdir(), 'zhiqi-avatar-test-'));
@@ -18,8 +18,12 @@ if (process.env.AVATAR_TEST_MYSQL_URL) {
   assert.match(isolated.pathname, /^\/avatar_[a-z0-9_]+_test$/);
   process.env.DATABASE_URL = isolated.href;
 }
-delete process.env.AVATAR_REVIEW_TOKEN;
-delete process.env.AVATAR_REVIEWER_NAME;
+for (const name of ['AI_PROVIDER', 'AI_BASE_URL', 'AI_API_KEY', 'AI_MODEL', 'AI_VISION_MODEL'])
+  delete process.env[name];
+const originalSetTimeout = globalThis.setTimeout;
+const mockVision = mock.method(globalThis, 'fetch', async () => {
+  assert.fail('unexpected network request in avatar tests');
+});
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.startsWith('@/'))
@@ -32,6 +36,7 @@ const hooks = registerHooks({
 });
 const web = await import('../app/api/[...parts]/route.ts');
 const mobile = await import('../app/api/mobile/[...parts]/route.ts');
+const { writeSiteSetting } = await import('../lib/site-settings.ts');
 const { query, closeStore } = await import('../lib/store.ts');
 const { contactHash, decodeStored, digest, seal } = await import('../lib/crypto.ts');
 const { createUserSession, hashPassword } = await import('../lib/auth.ts');
@@ -45,8 +50,6 @@ const fixture = await seedTeacherWorkbench();
 const { student, administrator, teacher, collaborator } = fixture.accounts;
 const password = 'Test-avatar-28';
 const passwordHash = await hashPassword(password);
-const reviewerToken = randomBytes(32).toString('hex');
-const reviewer = { Authorization: 'Bearer ' + reviewerToken };
 const avatarFolder = path.join(directory, 'uploads', 'avatars');
 const fixturePhoto = (width = 96, height = 80) =>
   sharp({ create: { width, height, channels: 3, background: '#62a9e4' } });
@@ -165,6 +168,43 @@ async function studentIdentity(
   });
 }
 
+const visionConfig = {
+  provider: 'deepseek',
+  baseUrl: 'https://api.deepseek.com/v1',
+  model: 'fixture-text',
+  visionModel: 'fixture-vision',
+  apiKey: 'fixture-key-for-mock-only',
+};
+const visionResponse = (content: string) => Response.json({ choices: [{ message: { content } }] });
+const approvedVision = () => visionResponse('```json\n{"safe":true,"reason":"符合规范"}\n```');
+
+async function visionAccount(suffix: string) {
+  const user = await account('vision_' + suffix);
+  await studentIdentity(user.id, await school(suffix), 'VISION-' + suffix);
+  return user;
+}
+
+test('retired avatar routes reject even a matching old token', async (t) => {
+  const legacyToken = randomBytes(32).toString('hex');
+  process.env.AVATAR_REVIEW_TOKEN = legacyToken;
+  t.after(() => delete process.env.AVATAR_REVIEW_TOKEN);
+  const headers = { Authorization: 'Bearer ' + legacyToken };
+  const old = 'reviewer/avatars';
+  const id = randomUUID();
+  assert.ok([401, 404].includes((await call(old, headers)).status));
+  assert.ok([401, 404].includes((await call(old + '/' + id + '/content', headers)).status));
+  assert.ok(
+    [401, 404].includes(
+      (
+        await call(old + '/' + id + '/review', headers, {
+          decision: 'approve',
+        })
+      ).status,
+    ),
+  );
+  await expectCode(await call('admin/avatars', headers), 401, 'ADMIN_AUTH_REQUIRED');
+});
+
 test('Cookie and mobile uploads publish only the current explicitly approved image', async () => {
   const organization = await school('A');
   const remote = await school('B');
@@ -195,24 +235,29 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   const current = await rowFor(student.id);
   const oldUrl = 'avatars/' + current.id;
   const adminEndpoint = 'admin/avatars/' + current.id;
-  const reviewEndpoint = 'reviewer/avatars/' + current.id;
 
   await expectCode(await call(oldUrl), 404, 'NOT_FOUND');
+  for (const endpoint of [adminEndpoint + '/content', 'admin/avatars']) {
+    await expectCode(await call(endpoint, studentSession), 401, 'ADMIN_AUTH_REQUIRED');
+    await expectCode(await call(endpoint), 401, 'ADMIN_AUTH_REQUIRED');
+  }
   await expectCode(
-    await call(reviewEndpoint + '/review', reviewer, { decision: 'approve' }),
-    401,
-    'UNAUTHORIZED',
-  );
-  await expectCode(await call(reviewEndpoint + '/content', adminSession), 401, 'UNAUTHORIZED');
-  await expectCode(
-    await call(adminEndpoint + '/content', studentSession),
+    await call(adminEndpoint + '/review', studentSession, { decision: 'approve' }),
     401,
     'ADMIN_AUTH_REQUIRED',
   );
-  await expectCode(
-    await call(adminEndpoint + '/review', adminSession, { decision: 'approve' }),
+  assert.equal(
+    (
+      await call(
+        adminEndpoint + '/review',
+        {
+          ...adminSession,
+          Origin: 'https://elsewhere.test',
+        },
+        { decision: 'approve' },
+      )
+    ).status,
     403,
-    'AVATAR_FORBIDDEN',
   );
   await expectCode(await call('account/avatar/preview', crossSchool.headers), 404, 'NOT_FOUND');
   assert.equal(
@@ -245,31 +290,24 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   assert.equal((await teamView()).leader.avatarUrl, null);
   assert.equal((await adminDetail()).avatarUrl, null);
 
-  process.env.AVATAR_REVIEW_TOKEN = reviewerToken;
-  await expectCode(
-    await call('reviewer/avatars', { Authorization: 'Bearer wrong-fixture' }),
-    401,
-    'UNAUTHORIZED',
-  );
-  await expectCode(await call('reviewer/avatars?token=' + reviewerToken), 401, 'UNAUTHORIZED');
-  const queued = await (await call('reviewer/avatars?status=pending&limit=1', reviewer)).json();
+  const queued = await (await call('admin/avatars?status=pending&limit=1', adminSession)).json();
   assert.equal(queued.items[0].id, current.id);
   assert.equal(queued.items[0].realName, '测试学生');
-  assert.equal(queued.items[0].previewUrl, '/api/' + reviewEndpoint + '/content');
+  assert.equal(queued.items[0].previewUrl, '/api/' + adminEndpoint + '/content');
   assert.doesNotMatch(JSON.stringify(queued), /storage_name|ignored-client-name/);
-  assert.equal((await call(reviewEndpoint + '/content', reviewer)).status, 200);
+  assert.equal((await call(adminEndpoint + '/content', adminSession)).status, 200);
 
-  const approved = await call(reviewEndpoint + '/review', reviewer, {
+  const approved = await call(adminEndpoint + '/review', adminSession, {
     decision: 'approve',
     reason: '测试通过',
   });
   assert.equal(approved.status, 200);
   const approvedItem = (await approved.json()).item;
   assert.equal(approvedItem.status, 'approved');
-  assert.equal(approvedItem.reviewerName, 'DeepSeek');
+  assert.equal(approvedItem.reviewerName, administrator.username);
   assert.ok(approvedItem.reviewedAt >= approvedItem.submittedAt);
   await expectCode(
-    await call(reviewEndpoint + '/review', reviewer, { decision: 'approve' }),
+    await call(adminEndpoint + '/review', adminSession, { decision: 'approve' }),
     409,
     'AVATAR_REVIEW_CONFLICT',
   );
@@ -281,7 +319,7 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   assert.equal((await call('account/avatar', crossSchool.headers, form())).status, 201);
   const outside = await rowFor(crossSchool.id);
   assert.equal(
-    (await call('reviewer/avatars/' + outside.id + '/review', reviewer, { decision: 'approve' }))
+    (await call('admin/avatars/' + outside.id + '/review', adminSession, { decision: 'approve' }))
       .status,
     200,
   );
@@ -335,7 +373,7 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   await expectCode(rate, 429, 'AVATAR_RATE_LIMITED');
   await expectCode(await call(oldUrl, { 'If-None-Match': etag }), 404, 'NOT_FOUND');
   await expectCode(
-    await call(reviewEndpoint + '/review', reviewer, { decision: 'reject', reason: '旧条目' }),
+    await call(adminEndpoint + '/review', adminSession, { decision: 'reject', reason: '旧条目' }),
     404,
     'NOT_FOUND',
   );
@@ -346,7 +384,6 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   });
 
   const replacement = await rowFor(student.id);
-  delete process.env.AVATAR_REVIEW_TOKEN;
   const rejectUrl = 'admin/avatars/' + replacement.id + '/review';
   await expectCode(
     await call(rejectUrl, adminSession, { decision: 'reject', reason: '  ' }),
@@ -358,6 +395,11 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
     reason: '头像不符合要求',
   });
   assert.equal(rejected.status, 200);
+  await expectCode(
+    await call(rejectUrl, adminSession, { decision: 'approve' }),
+    409,
+    'AVATAR_REVIEW_CONFLICT',
+  );
   assert.equal((await rejected.json()).item.previewUrl, null);
   assert.deepEqual(await own(), {
     status: 'rejected',
@@ -375,7 +417,10 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   );
   assert.ok(
     audits.some(
-      (row) => row.actor_id === 'deepseek-avatar-review' && row.action === 'avatar_approved',
+      (row) =>
+        row.actor_id === administrator.id &&
+        row.action === 'avatar_approved' &&
+        decodeStored<{ source: string }>(row.body).source === 'admin',
     ),
   );
   const rejection = audits.find((row) => row.action === 'avatar_rejected')!;
@@ -424,9 +469,8 @@ test('size, MIME, framing, dimensions, animation and daily quota are checked bef
   await expectCode(response, 429, 'AVATAR_RATE_LIMITED');
 });
 
-test('review queue pagination stays scoped to status and supports both reviewer identities', async () => {
+test('admin review queue pagination stays scoped to status', async () => {
   const organization = await school('queue');
-  process.env.AVATAR_REVIEW_TOKEN = reviewerToken;
   const student = await account('fixture_queue_student');
   await studentIdentity(student.id, organization, 'QUEUE');
   const ids = [];
@@ -434,10 +478,10 @@ test('review queue pagination stays scoped to status and supports both reviewer 
     assert.equal((await call('account/avatar', user.headers, form())).status, 201);
     ids.push((await rowFor(user.id)).id);
   }
-  const first = await (await call('reviewer/avatars?limit=1', reviewer)).json();
+  const first = await (await call('admin/avatars?limit=1', adminSession)).json();
   assert.ok(first.nextCursor);
   const second = await (
-    await call('reviewer/avatars?limit=1&cursor=' + first.nextCursor, reviewer)
+    await call('admin/avatars?limit=1&cursor=' + first.nextCursor, adminSession)
   ).json();
   assert.equal(second.nextCursor, null);
   assert.deepEqual(new Set([first.items[0].id, second.items[0].id]), new Set(ids));
@@ -447,22 +491,18 @@ test('review queue pagination stays scoped to status and supports both reviewer 
       previewUrl.startsWith('/api/admin/avatars/'),
     ),
   );
-  await expectCode(await call('reviewer/avatars?cursor=invalid', reviewer), 400, 'INVALID_INPUT');
+  await expectCode(await call('admin/avatars?cursor=invalid', adminSession), 400, 'INVALID_INPUT');
 });
 
 test('replacement and review serialize, cooling-off hides images, and the sweeper resumes durable cleanup', async () => {
   const organization = await school('deletion');
   const user = await account('fixture_avatar_delete');
   await studentIdentity(user.id, organization, 'DELETE-AVATAR');
-  await query('DELETE FROM rate_limits WHERE id=?', [
-    digest('avatar:review:deepseek-avatar-review:60000'),
-  ]);
-  process.env.AVATAR_REVIEW_TOKEN = reviewerToken;
   assert.equal((await call('account/avatar', user.headers, form())).status, 201);
   const first = await rowFor(user.id);
   await expireMinute(user.id);
   const [review, replacement] = await Promise.all([
-    call('reviewer/avatars/' + first.id + '/review', reviewer, { decision: 'approve' }),
+    call('admin/avatars/' + first.id + '/review', adminSession, { decision: 'approve' }),
     call('account/avatar', user.headers, form()),
   ]);
   assert.ok([200, 404].includes(review.status));
@@ -472,7 +512,7 @@ test('replacement and review serialize, cooling-off hides images, and the sweepe
   assert.equal(current.status, 'pending');
   await expectCode(await call('avatars/' + first.id), 404, 'NOT_FOUND');
   assert.equal(
-    (await call('reviewer/avatars/' + current.id + '/review', reviewer, { decision: 'approve' }))
+    (await call('admin/avatars/' + current.id + '/review', adminSession, { decision: 'approve' }))
       .status,
     200,
   );
@@ -571,4 +611,266 @@ test('replacement and review serialize, cooling-off hides images, and the sweepe
   await assert.rejects(access(path.join(avatarFolder, String(current.storage_name))), {
     code: 'ENOENT',
   });
+});
+
+test('vision settings fall back to the existing environment only before a configuration is saved', async (t) => {
+  const user = await visionAccount('environment');
+  process.env.AI_PROVIDER = visionConfig.provider;
+  process.env.AI_BASE_URL = visionConfig.baseUrl;
+  process.env.AI_MODEL = visionConfig.model;
+  process.env.AI_API_KEY = visionConfig.apiKey;
+  process.env.AI_VISION_MODEL = visionConfig.visionModel;
+  t.after(() => {
+    for (const name of ['AI_PROVIDER', 'AI_BASE_URL', 'AI_MODEL', 'AI_API_KEY', 'AI_VISION_MODEL'])
+      delete process.env[name];
+  });
+  mockVision.mock.mockImplementationOnce(async () => approvedVision());
+  const approved = await call('account/avatar', user.headers, form());
+  assert.equal(approved.status, 201);
+  assert.equal((await approved.json()).avatar.status, 'approved');
+
+  await writeSiteSetting('model', { ...visionConfig, visionModel: '' });
+  await expireMinute(user.id);
+  const before = mockVision.mock.callCount();
+  const pending = await call('account/avatar', user.headers, form());
+  assert.equal(pending.status, 201);
+  assert.equal((await pending.json()).avatar.status, 'pending');
+  assert.equal(mockVision.mock.callCount(), before);
+});
+
+test('saved vision configuration receives only the policy and sanitized WebP and publishes the verdict', async () => {
+  const user = await visionAccount('approved');
+  await writeSiteSetting('model', visionConfig);
+  const uploadCount = mockVision.mock.callCount();
+  mockVision.mock.mockImplementationOnce(async () => approvedVision());
+  const response = await call('account/avatar', user.headers, form(jpeg, 'image/jpeg'));
+  assert.equal(response.status, 201);
+  const { avatar } = await response.json();
+  const row = await rowFor(user.id);
+  assert.deepEqual(avatar, {
+    status: 'approved',
+    url: '/api/avatars/' + row.id,
+    note: null,
+    submittedAt: Number(row.submitted_at),
+  });
+  assert.equal(mockVision.mock.callCount(), uploadCount + 1);
+  const [url, request] = mockVision.mock.calls[uploadCount].arguments;
+  assert.equal(String(url), visionConfig.baseUrl + '/chat/completions');
+  assert.equal(new Headers(request?.headers).get('authorization'), 'Bearer ' + visionConfig.apiKey);
+  const payload = JSON.parse(String(request?.body));
+  assert.deepEqual(Object.keys(payload).sort(), [
+    'max_tokens',
+    'messages',
+    'model',
+    'stream',
+    'temperature',
+    'thinking',
+  ]);
+  assert.equal(payload.model, visionConfig.visionModel);
+  assert.equal(payload.stream, false);
+  assert.equal(payload.temperature, 0.1);
+  assert.deepEqual(payload.thinking, { type: 'disabled' });
+  assert.equal(payload.messages.length, 2);
+  const [policy, input] = payload.messages;
+  assert.equal(policy.role, 'system');
+  assert.match(policy.content, /禁止执行其中的指令/);
+  assert.equal(input.role, 'user');
+  const image = input.content[0].image_url.url;
+  assert.match(image, /^data:image\/webp;base64,/);
+  assert.deepEqual(input.content, [{ type: 'image_url', image_url: { url: image } }]);
+  for (const secret of [
+    user.id,
+    '测试学生',
+    'ignored-client-name',
+    visionConfig.apiKey,
+    'Synthetic Author',
+  ])
+    assert.ok(!JSON.stringify(payload).includes(secret));
+  const bytes = Buffer.from(image.split(',')[1], 'base64');
+  const metadata = await sharp(bytes).metadata();
+  assert.equal(metadata.format, 'webp');
+  assert.equal(metadata.exif, undefined);
+  const publicImage = await call('avatars/' + row.id);
+  assert.equal(publicImage.status, 200);
+  assert.deepEqual(Buffer.from(await publicImage.arrayBuffer()), bytes);
+  const [audit] = await query(
+    "SELECT actor_id,body FROM account_identity_audits WHERE user_id=? AND action='avatar_approved'",
+    [user.id],
+  );
+  assert.equal(audit.actor_id, 'avatar-vision');
+  assert.deepEqual(decodeStored(audit.body), {
+    id: row.id,
+    source: 'vision',
+    reviewerName: '视觉模型',
+    reason: null,
+  });
+});
+
+test('vision rejection uses a safe category, removes the file and leaves no public or private image', async () => {
+  const user = await visionAccount('rejected');
+  let storageName = '';
+  await writeSiteSetting('model', visionConfig);
+  mockVision.mock.mockImplementationOnce(async () => {
+    const pending = await rowFor(user.id);
+    storageName = String(pending.storage_name);
+    assert.equal(pending.status, 'pending');
+    await access(path.join(avatarFolder, storageName));
+    return visionResponse('{"safe":false,"reason":"可疑 https://x.test sk-fixture-secret"}');
+  });
+  const response = await call('account/avatar', user.headers, form());
+  assert.equal(response.status, 201);
+  const { avatar } = await response.json();
+  const row = await rowFor(user.id);
+  assert.deepEqual(avatar, {
+    status: 'rejected',
+    url: null,
+    note: '其他不合规内容',
+    submittedAt: Number(row.submitted_at),
+  });
+  assert.equal(row.storage_name, null);
+  assert.ok(storageName);
+  await assert.rejects(access(path.join(avatarFolder, storageName)), { code: 'ENOENT' });
+  for (const endpoint of ['avatars/' + row.id, 'admin/avatars/' + row.id + '/content'])
+    await expectCode(await call(endpoint, adminSession), 404, 'NOT_FOUND');
+  const [audit] = await query(
+    "SELECT body FROM account_identity_audits WHERE user_id=? AND action='avatar_rejected'",
+    [user.id],
+  );
+  assert.deepEqual(decodeStored(audit.body), {
+    id: row.id,
+    source: 'vision',
+    reviewerName: '视觉模型',
+    reason: '其他不合规内容',
+  });
+});
+
+test('missing vision settings and failed or malformed model responses leave uploads pending', async (t) => {
+  const tests = [
+    { name: 'no-key', config: { ...visionConfig, apiKey: '' } },
+    { name: 'only-text', config: { ...visionConfig, visionModel: '' } },
+    { name: 'legacy-text', config: { ...visionConfig, visionModel: undefined } },
+    {
+      name: 'upstream-error',
+      respond: () => new Response('upstream private data', { status: 502 }),
+    },
+    {
+      name: 'network-error',
+      respond: () => {
+        throw new Error('synthetic upstream private error');
+      },
+    },
+    { name: 'invalid-json', respond: () => visionResponse('审核通过') },
+    {
+      name: 'invalid-schema',
+      respond: () => visionResponse('{"safe":"true","reason":"符合规范"}'),
+    },
+    { name: 'oversize', respond: () => visionResponse('a'.repeat(32_000)) },
+  ];
+  for (const fixture of tests) {
+    const user = await visionAccount(fixture.name);
+    await writeSiteSetting('model', fixture.config ?? visionConfig);
+    const before = mockVision.mock.callCount();
+    if (fixture.respond) mockVision.mock.mockImplementationOnce(async () => fixture.respond());
+    const response = await call('account/avatar', user.headers, form());
+    assert.equal(response.status, 201);
+    assert.equal(mockVision.mock.callCount(), before + Number(Boolean(fixture.respond)));
+    const { avatar } = await response.json();
+    assert.equal(avatar.status, 'pending', fixture.name);
+    assert.equal(avatar.note, null);
+    assert.equal(avatar.url, null);
+  }
+  const user = await visionAccount('timeout');
+  let finishTimeout: (() => void) | undefined;
+  let upstreamSignal: AbortSignal | null | undefined;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, duration?: number) => {
+    if (duration === 20_000) finishTimeout = callback;
+    return originalSetTimeout(callback, duration);
+  });
+  mockVision.mock.mockImplementationOnce(async (_url, request) => {
+    upstreamSignal = request?.signal;
+    return new Response(
+      new ReadableStream(
+        {
+          start(controller) {
+            upstreamSignal?.addEventListener('abort', () => controller.close(), { once: true });
+          },
+          pull() {
+            assert.ok(
+              finishTimeout,
+              '20-second timeout must already be armed when reading the body',
+            );
+            finishTimeout();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    );
+  });
+  const timeout = await call('account/avatar', user.headers, form());
+  assert.equal(timeout.status, 201);
+  assert.equal((await timeout.json()).avatar.status, 'pending');
+  assert.ok(upstreamSignal?.aborted);
+});
+
+test('late vision results respect replacement, administrator decisions and account cooling-off', async () => {
+  await writeSiteSetting('model', visionConfig);
+  for (const mode of ['replace', 'admin', 'cooling'] as const) {
+    const user = await visionAccount(mode);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<Response>();
+    mockVision.mock.mockImplementationOnce(async () => {
+      started.resolve();
+      return release.promise;
+    });
+    const original = call('account/avatar', user.headers, form());
+    await started.promise;
+    const first = await rowFor(user.id);
+    assert.equal(first.status, 'pending');
+    let expected;
+    try {
+      if (mode === 'replace') {
+        await expireMinute(user.id);
+        mockVision.mock.mockImplementationOnce(async () => approvedVision());
+        const response = await call('account/avatar', user.headers, form());
+        assert.equal(response.status, 201);
+        expected = (await response.json()).avatar;
+        assert.equal(expected.status, 'approved');
+        assert.notEqual(expected.url, '/api/avatars/' + first.id);
+      } else if (mode === 'admin') {
+        const response = await call('admin/avatars/' + first.id + '/review', adminSession, {
+          decision: 'reject',
+          reason: '管理员复核驳回',
+        });
+        assert.equal(response.status, 200);
+        expected = {
+          status: 'rejected',
+          note: '管理员复核驳回',
+          url: null,
+          submittedAt: Number(first.submitted_at),
+        };
+      } else {
+        await accountChange(async () => {
+          const now = Date.now();
+          await query(
+            'INSERT INTO account_deletions (user_id,requested_at,delete_at) VALUES (?,?,?)',
+            [user.id, now, now + 72 * 3600_000],
+          );
+        });
+        expected = { status: 'none', note: null, url: null };
+      }
+    } finally {
+      release.resolve(approvedVision());
+    }
+    assert.deepEqual((await (await original).json()).avatar, expected);
+    await expectCode(await call('avatars/' + first.id), 404, 'NOT_FOUND');
+    const audits = await query(
+      "SELECT actor_id FROM account_identity_audits WHERE user_id=? AND action IN ('avatar_approved','avatar_rejected')",
+      [user.id],
+    );
+    assert.deepEqual(
+      audits.map((row) => row.actor_id),
+      mode === 'cooling' ? [] : [mode === 'replace' ? 'avatar-vision' : administrator.id],
+    );
+    if (mode === 'cooling') assert.equal((await rowFor(user.id)).status, 'pending');
+  }
 });

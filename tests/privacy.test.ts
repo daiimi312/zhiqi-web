@@ -18,6 +18,9 @@ test('隐私公开信息只采用显式配置，不泄露发件账号、密钥�
   assert.equal(result.operatorName, '示例运营者');
   assert.equal(result.contactEmail, 'privacy@example.com');
   assert.equal(result.processorName, 'DeepSeek');
+  assert.match(result.avatar.review, /外部视觉服务审核/);
+  assert.match(result.avatar.review, /不附带账号、实名信息或原文件名/);
+  assert.match(result.avatar.retention, /驳回后删除图片/);
   assert.ok(!JSON.stringify(result).includes('private'));
   assert.equal(privacyInfo(model, { SMTP_USER: 'private-sender@example.com' }).contactEmail, '');
   assert.equal(

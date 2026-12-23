@@ -603,7 +603,7 @@ export function AccountSecurityDialog({
   onUpdated,
 }: SecurityDialogProps) {
   const [tab, setTab] = useState<'profile' | 'username' | 'deletion'>(initialTab);
-  const uploadingAvatar = useRef(false);
+  const uploadingAvatar = useRef<AbortController | null>(null);
   const avatarRequest = useRef(0);
   const [avatarBusy, setAvatarBusy] = useState(false);
   const [avatarError, setAvatarError] = useState('');
@@ -626,6 +626,15 @@ export function AccountSecurityDialog({
   const [delBusy, setDelBusy] = useState('');
   const [delError, setDelError] = useState('');
   const [delNotice, setDelNotice] = useState('');
+
+  useEffect(() => {
+    setAvatarBusy(false);
+    setAvatarError('');
+    return () => {
+      uploadingAvatar.current?.abort();
+      uploadingAvatar.current = null;
+    };
+  }, [userId]);
 
   useEffect(() => {
     if (!open) return;
@@ -674,12 +683,14 @@ export function AccountSecurityDialog({
 
   async function uploadAvatar(file: File) {
     if (!canUploadAvatar || uploadingAvatar.current) return;
-    uploadingAvatar.current = true;
+    const controller = new AbortController();
+    uploadingAvatar.current = controller;
     avatarRequest.current++;
     setAvatarBusy(true);
     setAvatarError('');
     try {
       const checked = await validateAvatarFileClient(file);
+      if (controller.signal.aborted) return;
       if (!checked.ok) throw new Error(checked.error);
       const body = new FormData();
       body.set('file', file);
@@ -687,11 +698,13 @@ export function AccountSecurityDialog({
         method: 'POST',
         cache: 'no-store',
         body,
+        signal: controller.signal,
       });
       const data = (await response.json().catch(() => ({}))) as {
         avatar?: AccountAvatarView;
         error?: string;
       };
+      if (controller.signal.aborted) return;
       if (response.status === 401) window.dispatchEvent(new Event('zhiqi-session-expired'));
       if (!response.ok || !data.avatar) {
         const retry = Number(response.headers.get('Retry-After'));
@@ -702,6 +715,7 @@ export function AccountSecurityDialog({
       }
       onAvatarChanged?.(data.avatar);
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setAvatarError(
         reason instanceof TypeError
           ? '连接失败，请检查网络后重试'
@@ -710,8 +724,10 @@ export function AccountSecurityDialog({
             : '头像上传失败',
       );
     } finally {
-      uploadingAvatar.current = false;
-      setAvatarBusy(false);
+      if (uploadingAvatar.current === controller) {
+        uploadingAvatar.current = null;
+        setAvatarBusy(false);
+      }
     }
   }
 
@@ -867,11 +883,7 @@ export function AccountSecurityDialog({
                 <div className="account-avatar-controls">
                   <strong>头像</strong>
                   <div role="status">
-                    {avatarBusy
-                      ? '正在提交头像…'
-                      : avatar?.status === 'pending'
-                        ? '已提交，待 DeepSeek 审核通过后显示'
-                        : AVATAR_STATUS_LABELS[avatar?.status ?? 'none']}
+                    {avatarBusy ? '正在提交头像…' : AVATAR_STATUS_LABELS[avatar?.status ?? 'none']}
                   </div>
                   {avatar?.status === 'rejected' && avatar.note && <p>驳回原因：{avatar.note}</p>}
                   {canUploadAvatar && (

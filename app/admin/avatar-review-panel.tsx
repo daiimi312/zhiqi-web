@@ -18,11 +18,11 @@ const labels: Record<AdminAvatarQueueStatus, string> = {
 export default function AvatarReviewPanel({
   revision,
   onUnauthorized,
-  onRejected,
+  onReviewed,
 }: {
   revision: number;
   onUnauthorized: () => void;
-  onRejected: (userId: string) => void;
+  onReviewed: (userId: string, item?: AdminAvatarReviewItem) => void;
 }) {
   const [filter, setFilter] = useState<AdminAvatarQueueStatus>('pending');
   const [items, setItems] = useState<AdminAvatarReviewItem[]>([]);
@@ -91,15 +91,15 @@ export default function AvatarReviewPanel({
     };
   }, [load, revision]);
 
-  async function reject(event: React.FormEvent) {
-    event.preventDefault();
+  async function review(decision: 'approve' | 'reject') {
     if (!selected || selected.status !== 'pending' || submitting.current) return;
     const note = reason.trim();
-    if (!note) {
-      setError('请填写驳回原因');
+    if ((decision === 'reject' && !note) || note.length > 1000) {
+      setError('驳回原因须为 1–1000 字，通过备注最多 1000 字。');
       reasonInput.current?.focus();
       return;
     }
+    if (decision === 'approve' && !window.confirm('通过后，该头像将公开展示。确认通过？')) return;
     const current = selected;
     setSaving(true);
     submitting.current = true;
@@ -110,26 +110,29 @@ export default function AvatarReviewPanel({
         method: 'POST',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ decision: 'reject', reason: note }),
+        body: JSON.stringify({ decision, ...(note ? { reason: note } : {}) }),
       });
-      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        item?: AdminAvatarReviewItem;
+      };
       if (response.status === 401) return onUnauthorized();
       if ([404, 409].includes(response.status)) {
         if (visible.current) {
           setError(data.error || '头像已经替换或审核，请从刷新后的队列选择。');
           await load();
         }
-        onRejected(current.userId);
+        onReviewed(current.userId);
         return;
       }
-      if (!response.ok) throw new Error(data.error || '头像驳回失败');
-      onRejected(current.userId);
+      if (!response.ok || !data.item) throw new Error(data.error || '头像审核提交失败');
+      onReviewed(current.userId, data.item);
       if (visible.current) {
-        setNotice('已驳回头像，原因已保存并向用户显示。');
+        setNotice(decision === 'approve' ? '已通过头像审核。' : '已驳回头像，原因已向用户显示。');
         await load();
       }
     } catch (cause) {
-      if (visible.current) setError(cause instanceof Error ? cause.message : '头像驳回失败');
+      if (visible.current) setError(cause instanceof Error ? cause.message : '头像审核提交失败');
     } finally {
       submitting.current = false;
       if (visible.current) setSaving(false);
@@ -145,6 +148,7 @@ export default function AvatarReviewPanel({
 
   return (
     <section className="teacher-section" aria-label="头像审核">
+      <p className="subtle-note">管理员配置的视觉模型自动审核，管理员可人工处理待审头像。</p>
       <div className="avatar-review-controls">
         <label>
           审核状态{' '}
@@ -223,7 +227,7 @@ export default function AvatarReviewPanel({
                     <img
                       key={preview}
                       src={preview}
-                      alt="审核专用头像预览"
+                      alt="头像审核预览"
                       referrerPolicy="no-referrer"
                       onError={() => setImageError(true)}
                     />
@@ -234,19 +238,34 @@ export default function AvatarReviewPanel({
                   )}
                   {item.reviewReason && <p>审核备注：{item.reviewReason}</p>}
                   {item.reviewerName && <p>审核人：{item.reviewerName}</p>}
+                  {item.reviewedAt != null && (
+                    <p>审核时间：{formatBeijingDateTime(item.reviewedAt)}</p>
+                  )}
                   {item.status === 'pending' && (
-                    <form onSubmit={(event) => void reject(event)}>
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void review('reject');
+                      }}
+                    >
                       <label>
-                        驳回原因
+                        审核备注（驳回必填）
                         <textarea
                           ref={reasonInput}
                           value={reason}
-                          required
                           maxLength={1000}
                           disabled={saving}
                           onChange={(event) => setReason(event.target.value)}
                         />
                       </label>
+                      <button
+                        className="button secondary small"
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void review('approve')}
+                      >
+                        确认通过
+                      </button>
                       <button className="button secondary small" type="submit" disabled={saving}>
                         {saving ? '正在提交…' : '确认驳回'}
                       </button>

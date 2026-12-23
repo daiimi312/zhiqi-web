@@ -100,7 +100,7 @@ const navItems: {
   {
     key: 'avatars',
     label: '头像审核',
-    desc: '查看头像审核队列与私有预览，提交驳回原因',
+    desc: '查看头像审核队列与私有预览，人工通过或驳回',
     icon: ImageIcon,
   },
   {
@@ -1490,12 +1490,17 @@ export default function AdminConsole({ initialTab = 'overview' }: { initialTab?:
               <AvatarReviewPanel
                 revision={avatarRevision}
                 onUnauthorized={redirectAdminLogin}
-                onRejected={(userId) => {
+                onReviewed={(userId, item) => {
+                  if (!item) {
+                    void loadUsers();
+                    return;
+                  }
+                  const avatarUrl = item.status === 'approved' ? `/api/avatars/${item.id}` : null;
                   setUsers((users) =>
-                    users.map((user) => (user.id === userId ? { ...user, avatarUrl: null } : user)),
+                    users.map((user) => (user.id === userId ? { ...user, avatarUrl } : user)),
                   );
                   setIdentityEditUser((user) =>
-                    user?.id === userId ? { ...user, avatarUrl: null } : user,
+                    user?.id === userId ? { ...user, avatarUrl } : user,
                   );
                 }}
               />

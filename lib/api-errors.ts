@@ -127,7 +127,7 @@ export function knownBusinessError(error: unknown) {
 }
 
 const routeWords = new Set(
-  'api mobile auth status code setup login logout register register-teacher reset-password change-password recover-username admin teacher teachers review apply classes competitions teams invitations members mine join leave transfer-leader notices dashboard students review-queue claim confirm collaborators templates from-template workspaces documents imports voice-notes audio retry files pages materials verification tasks packs annotations exports export submit ask reanalyze fields profile eligibility calendar privacy settings mail model adopt-plan account avatar avatars preview reviewer content'.split(
+  'api mobile auth status code setup login logout register register-teacher reset-password change-password recover-username admin teacher teachers review apply classes competitions teams invitations members mine join leave transfer-leader notices dashboard students review-queue claim confirm collaborators templates from-template workspaces documents imports voice-notes audio retry files pages materials verification tasks packs annotations exports export submit ask reanalyze fields profile eligibility calendar privacy settings mail model adopt-plan account avatar avatars preview content'.split(
     ' ',
   ),
 );

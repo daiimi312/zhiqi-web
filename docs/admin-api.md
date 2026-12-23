@@ -14,6 +14,9 @@
 | GET | `/api/admin/overview` | 无 | `{stats,recentUsers}` |
 | GET | `/api/admin/users` | `role=student\|teacher\|admin\|all`、可选 `status`、`q`、`cursor`、`limit` | `{users,nextCursor}` |
 | GET | `/api/admin/users/:userId` | 已登录管理员 | `{user}`，包含 `avatarUrl` |
+| GET | `/api/admin/avatars` | 可选 `status`、`cursor`、`limit` | `{items,nextCursor}` |
+| GET | `/api/admin/avatars/:id/content` | 已登录管理员 | 私有 WebP 预览 |
+| POST | `/api/admin/avatars/:id/review` | `{decision:"approve"\|"reject",reason?}` | `{item}` |
 | GET | `/api/admin/teams` | 可选 `q`、`cursor`、`limit` | `{teams,nextCursor}` |
 | POST | `/api/admin/teachers/:userId/grant` | `{note?}` | `{teacherStatus:"verified",reviewedAt}` |
 | POST | `/api/admin/teachers/:userId/revoke` | `{reason?}` | `{teacherStatus:"rejected",reviewedAt}` |
@@ -27,3 +30,5 @@
 授权与撤销记录管理员、时间和动作，并清除原待审核截止日期。对已认证账号重复授权会返回现有结果。撤销时未填写原因会保存默认中文原因。尝试撤销站点管理员会返回 409。原教师申请的分页列表和人工审核端点继续可用。
 
 历史联系方式或身份密文损坏时，列表保留可读记录和其他字段，搜索忽略无法解密的字段。
+
+头像上传由管理员配置的视觉模型自动审核。管理员可人工通过或驳回当前待审头像。通过可以附备注，驳回必须填写去除首尾空白后 1–1000 字的理由。头像审核写入沿用同源检查，已审核记录返回 409。完整契约见[头像接口](avatar-api.md)。

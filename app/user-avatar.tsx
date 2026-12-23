@@ -81,8 +81,8 @@ export const AVATAR_MAX_PIXELS = 16_777_216;
 
 export const AVATAR_STATUS_LABELS: Record<AvatarReviewStatus, string> = {
   none: '未上传',
-  pending: '审核中',
-  approved: '已生效',
+  pending: '已提交，审核中，通过后展示',
+  approved: '头像已通过审核',
   rejected: '已驳回',
 };
 
