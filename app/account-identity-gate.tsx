@@ -1,11 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import UserAvatar, {
-  AVATAR_ALLOWED_MIMES,
-  AVATAR_STATUS_LABELS,
-  validateAvatarFileClient,
-} from './user-avatar';
+import { useEffect, useState } from 'react';
+import AccountAvatarSettings from './account-avatar-settings';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -603,10 +599,6 @@ export function AccountSecurityDialog({
   onUpdated,
 }: SecurityDialogProps) {
   const [tab, setTab] = useState<'profile' | 'username' | 'deletion'>(initialTab);
-  const uploadingAvatar = useRef<AbortController | null>(null);
-  const avatarRequest = useRef(0);
-  const [avatarBusy, setAvatarBusy] = useState(false);
-  const [avatarError, setAvatarError] = useState('');
   const [newUsername, setNewUsername] = useState(username);
   const [usernamePassword, setUsernamePassword] = useState('');
   const [usernameBusy, setUsernameBusy] = useState(false);
@@ -628,18 +620,8 @@ export function AccountSecurityDialog({
   const [delNotice, setDelNotice] = useState('');
 
   useEffect(() => {
-    setAvatarBusy(false);
-    setAvatarError('');
-    return () => {
-      uploadingAvatar.current?.abort();
-      uploadingAvatar.current = null;
-    };
-  }, [userId]);
-
-  useEffect(() => {
     if (!open) return;
     setTab(initialTab);
-    setAvatarError('');
     setNewUsername(username);
     setUsernamePassword('');
     setUsernameError('');
@@ -647,21 +629,6 @@ export function AccountSecurityDialog({
     setDelError('');
     setDelNotice('');
   }, [open, initialTab, username]);
-
-  useEffect(() => {
-    if (!open || !userId || !onAvatarChanged || uploadingAvatar.current) return;
-    const sequence = ++avatarRequest.current;
-    const controller = new AbortController();
-    fetch('/api/account/avatar', { cache: 'no-store', signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const data = (await response.json()) as { avatar: AccountAvatarView };
-        if (!controller.signal.aborted && sequence === avatarRequest.current)
-          onAvatarChanged(data.avatar);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [open, userId, onAvatarChanged]);
 
   useEffect(() => {
     if (!open || tab !== 'deletion' || isAdmin) return;
@@ -680,56 +647,6 @@ export function AccountSecurityDialog({
   }, [delCountdown]);
 
   if (!open) return null;
-
-  async function uploadAvatar(file: File) {
-    if (!canUploadAvatar || uploadingAvatar.current) return;
-    const controller = new AbortController();
-    uploadingAvatar.current = controller;
-    avatarRequest.current++;
-    setAvatarBusy(true);
-    setAvatarError('');
-    try {
-      const checked = await validateAvatarFileClient(file);
-      if (controller.signal.aborted) return;
-      if (!checked.ok) throw new Error(checked.error);
-      const body = new FormData();
-      body.set('file', file);
-      const response = await fetch('/api/account/avatar', {
-        method: 'POST',
-        cache: 'no-store',
-        body,
-        signal: controller.signal,
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        avatar?: AccountAvatarView;
-        error?: string;
-      };
-      if (controller.signal.aborted) return;
-      if (response.status === 401) window.dispatchEvent(new Event('zhiqi-session-expired'));
-      if (!response.ok || !data.avatar) {
-        const retry = Number(response.headers.get('Retry-After'));
-        const message = data.error || '头像上传失败，请重试';
-        throw new Error(
-          response.status === 429 && retry > 0 ? `${message}（${retry} 秒后可重试）` : message,
-        );
-      }
-      onAvatarChanged?.(data.avatar);
-    } catch (reason) {
-      if (controller.signal.aborted) return;
-      setAvatarError(
-        reason instanceof TypeError
-          ? '连接失败，请检查网络后重试'
-          : reason instanceof Error
-            ? reason.message
-            : '头像上传失败',
-      );
-    } finally {
-      if (uploadingAvatar.current === controller) {
-        uploadingAvatar.current = null;
-        setAvatarBusy(false);
-      }
-    }
-  }
 
   async function submitUsername(event: React.FormEvent) {
     event.preventDefault();
@@ -871,43 +788,17 @@ export function AccountSecurityDialog({
         <div className="account-security-body">
           {tab === 'profile' && (
             <div className="account-locked-grid">
-              <section className="account-avatar-settings" aria-label="头像">
-                <UserAvatar
+              {userId && onAvatarChanged && (
+                <AccountAvatarSettings
+                  key={userId}
                   userId={userId}
                   username={username}
                   realName={profile.realName}
-                  avatarUrl={avatar?.url}
-                  status={avatar?.status ?? 'none'}
-                  size="lg"
+                  avatar={avatar}
+                  canUpload={canUploadAvatar}
+                  onChanged={onAvatarChanged}
                 />
-                <div className="account-avatar-controls">
-                  <strong>头像</strong>
-                  <div role="status">
-                    {avatarBusy ? '正在提交头像…' : AVATAR_STATUS_LABELS[avatar?.status ?? 'none']}
-                  </div>
-                  {avatar?.status === 'rejected' && avatar.note && <p>驳回原因：{avatar.note}</p>}
-                  {canUploadAvatar && (
-                    <label>
-                      {avatar?.status === 'rejected' ? '重新上传头像' : '选择头像图片'}
-                      <input
-                        type="file"
-                        accept={AVATAR_ALLOWED_MIMES.join(',')}
-                        disabled={avatarBusy}
-                        onChange={(event) => {
-                          const file = event.currentTarget.files?.[0];
-                          event.currentTarget.value = '';
-                          if (file) void uploadAvatar(file);
-                        }}
-                      />
-                    </label>
-                  )}
-                  {avatarError && (
-                    <p className="error" role="alert">
-                      {avatarError}
-                    </p>
-                  )}
-                </div>
-              </section>
+              )}
               <p className="account-gate-muted">
                 以下核心身份字段在补全后自动锁定不可自行修改；如信息填写有误，请联系站点管理员核实更正（系统将记录审计日志）。
               </p>

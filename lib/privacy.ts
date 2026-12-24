@@ -15,7 +15,7 @@ export function privacyInfo(
   // 当前处理服务只公开厂商名称，接口地址、模型Key与发件授权都不进入响应。
   const provider = modelProviders.find((item) => item.id === model.provider);
   return {
-    version: '2026-12-23',
+    version: '2026-12-24',
     operatorName: operator.length <= 100 && !/[\r\n]/.test(operator) ? operator : '',
     contactEmail,
     processorName: model.apiKey ? provider?.name || '运营方配置的内容处理服务' : '',
@@ -33,7 +33,7 @@ export function privacyInfo(
     },
     avatar: {
       review:
-        '你主动上传的头像会重新编码以去除元数据。净化后的图片可能发送至管理员配置的外部视觉服务审核，请求不附带账号、实名信息或原文件名。待审图片在站内仅本人和管理员可查看，通过后公开。',
+        '你主动上传的头像会取首帧或第一页，校正方向后居中裁成方图并去除元数据。净化后的方图可能发送至管理员配置的外部视觉服务审核，请求不附带账号、实名信息或原文件名。待审图片在站内仅本人和管理员可查看，通过后公开。',
       retention:
         '驳回后删除图片，保留审核状态和本人可见的理由；换图会撤销旧图访问。注销冷静期隐藏头像，完成注销后清理头像文件和记录。',
     },

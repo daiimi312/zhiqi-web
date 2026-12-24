@@ -17,7 +17,11 @@ export async function readBoundedForm(
   limit: number,
   tooLarge: () => Error,
   invalid: () => Error,
-  { deadlineMs, missing = invalid }: { deadlineMs?: number; missing?: () => Error } = {},
+  {
+    deadlineMs,
+    missing = invalid,
+    timedOut = invalid,
+  }: { deadlineMs?: number; missing?: () => Error; timedOut?: () => Error } = {},
 ) {
   if (Number(request.headers.get('content-length')) > limit) throw tooLarge();
   const contentType = request.headers.get('content-type') || '';
@@ -26,12 +30,16 @@ export async function readBoundedForm(
   const reader = request.body.getReader();
   const parts: Uint8Array[] = [];
   let size = 0;
+  let complete = false;
   async function read() {
     for (;;) {
       const { value, done } = await reader.read().catch(() => {
         throw invalid();
       });
-      if (done) break;
+      if (done) {
+        complete = true;
+        break;
+      }
       size += value.length;
       if (size > limit) throw tooLarge();
       parts.push(value);
@@ -43,12 +51,13 @@ export async function readBoundedForm(
       ? Promise.race([
           read(),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(invalid()), deadlineMs);
+            timer = setTimeout(() => reject(timedOut()), deadlineMs);
           }),
         ])
       : read());
   } finally {
     clearTimeout(timer);
+    if (!complete) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
   try {

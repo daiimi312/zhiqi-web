@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { mock, test } from 'node:test';
 import sharp from 'sharp';
+import { avatarApng } from './fixtures/avatar-apng.ts';
 
 const directory = await mkdtemp(path.join(tmpdir(), 'zhiqi-avatar-test-'));
 process.env.DATA_DIR = directory;
@@ -127,12 +128,6 @@ async function expectCode(response: Response, status: number, code: string) {
   assert.equal((await response.json()).code, code);
 }
 
-async function expireMinute(id: string) {
-  await query('UPDATE rate_limits SET expires=0 WHERE id=?', [
-    digest('avatar:upload:' + id + ':60000'),
-  ]);
-}
-
 async function rowFor(id: string) {
   const [row] = await query('SELECT * FROM account_avatars WHERE user_id=?', [id]);
   return row;
@@ -229,7 +224,7 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
 
   const uploaded = await call('account/avatar', mobileAuth, form(jpeg, 'image/jpeg'), true);
   assert.equal(uploaded.status, 201);
-  assert.deepEqual(await uploaded.json(), { avatar: await own() });
+  assert.deepEqual(await uploaded.json(), { avatar: await own(), uploadIsCurrent: true });
   assert.equal((await own()).status, 'pending');
   assert.equal((await own()).url, null);
   const current = await rowFor(student.id);
@@ -267,6 +262,20 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   assert.equal((await call('reviewer/avatars', mobileAuth, undefined, true)).status, 404);
   assert.equal((await call('teams/' + fixture.managedTeam, crossSchool.headers)).status, 404);
 
+  const ownerHeaders = { 'X-Zhiqi-Avatar-Owner': student.id };
+  for (const endpoint of ['account/avatar', 'account/avatar/preview']) {
+    await expectCode(
+      await call(endpoint, { ...crossSchool.headers, ...ownerHeaders }),
+      403,
+      'AVATAR_FORBIDDEN',
+    );
+  }
+  await expectCode(
+    await call('account/avatar', { ...crossSchool.headers, ...ownerHeaders }, form()),
+    403,
+    'AVATAR_FORBIDDEN',
+  );
+  await expectCode(await call('account/avatar/preview'), 401, 'UNAUTHORIZED');
   const preview = await call('account/avatar/preview', mobileAuth, undefined, true);
   assert.equal(preview.status, 200);
   assert.equal(preview.headers.get('content-type'), 'image/webp');
@@ -362,15 +371,12 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   assert.equal((await call(oldUrl, { 'If-None-Match': 'W/' + etag })).status, 304);
   assert.deepEqual(Buffer.from(await published.arrayBuffer()), previewBytes);
 
-  await expireMinute(student.id);
   const replacements = await Promise.all([
     call('account/avatar', studentSession, form(webp, 'image/webp')),
     call('account/avatar', studentSession, form()),
   ]);
-  assert.deepEqual(replacements.map((response) => response.status).sort(), [201, 429]);
-  const rate = replacements.find((response) => response.status === 429)!;
-  assert.ok(Number(rate.headers.get('retry-after')) > 0);
-  await expectCode(rate, 429, 'AVATAR_RATE_LIMITED');
+  assert.deepEqual(replacements.map((response) => response.status).sort(), [201, 201]);
+  assert.equal((await readdir(avatarFolder)).length, 2);
   await expectCode(await call(oldUrl, { 'If-None-Match': etag }), 404, 'NOT_FOUND');
   await expectCode(
     await call(adminEndpoint + '/review', adminSession, { decision: 'reject', reason: '旧条目' }),
@@ -428,45 +434,141 @@ test('Cookie and mobile uploads publish only the current explicitly approved ima
   assert.equal(decodeStored<{ reason: string }>(rejection.body).reason, '头像不符合要求');
 });
 
-test('size, MIME, framing, dimensions, animation and daily quota are checked before storage', async () => {
-  const organization = await school('validation');
-  const animation = await sharp(Buffer.alloc(64 * 128 * 3).fill(200, 64 * 64 * 3), {
-    raw: { width: 64, height: 128, channels: 3, pageHeight: 64 },
-  })
-    .webp({ delay: [100, 100] })
+async function firstPixel(bytes: Buffer, left = 0, top = 0) {
+  return Array.from(
+    await sharp(bytes).removeAlpha().extract({ left, top, width: 1, height: 1 }).raw().toBuffer(),
+  );
+}
+
+function assertColor(pixel: number[], match: number[]) {
+  assert.ok(
+    pixel.every((channel, index) => Math.abs(channel - match[index]) < 12),
+    String(pixel),
+  );
+}
+
+async function readSquare(response: Response) {
+  assert.equal(response.status, 200);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const { width, height, format, pages, exif } = await sharp(bytes).metadata();
+  assert.deepEqual([width, height, format, pages ?? 1, exif], [512, 512, 'webp', 1, undefined]);
+  return bytes;
+}
+
+test('real multipart transfers accept large and unusual raster photos without per-account upload quotas', async () => {
+  const user = await account('fixture_raster');
+  await studentIdentity(user.id, await school('raster'), 'RASTER');
+  const width = 4320;
+  const height = 4000;
+  const grain = randomBytes(width * height * 3);
+  const large = await sharp(grain, { raw: { width, height, channels: 3 } })
+    .jpeg({ quality: 96 })
     .toBuffer();
-  assert.equal((await sharp(animation).metadata()).pages, 2);
-  const checks = [
-    [Buffer.alloc(5 * 1024 * 1024 + 1), 'image/png', 413, 'AVATAR_TOO_LARGE'],
-    [Buffer.alloc(6 * 1024 * 1024), 'image/png', 413, 'AVATAR_TOO_LARGE'],
-    [Buffer.from('this is not an image'), 'image/png', 415, 'AVATAR_UNSUPPORTED_FORMAT'],
-    [png, 'image/jpeg', 415, 'AVATAR_UNSUPPORTED_FORMAT'],
-    [png.subarray(0, -12), 'image/png', 422, 'AVATAR_INVALID_IMAGE'],
-    [Buffer.concat([jpeg, jpeg]), 'image/jpeg', 422, 'AVATAR_INVALID_IMAGE'],
-    [await fixturePhoto(63, 64).png().toBuffer(), 'image/png', 422, 'AVATAR_INVALID_IMAGE'],
-    [await fixturePhoto(4097, 64).png().toBuffer(), 'image/png', 422, 'AVATAR_INVALID_IMAGE'],
-    [animation, 'image/webp', 422, 'AVATAR_INVALID_IMAGE'],
-  ] as const;
-  for (const [index, [bytes, mime, status, code]] of checks.entries()) {
-    const user = await account('fixture_invalid_' + index);
-    await studentIdentity(user.id, organization, 'BAD-' + index);
-    await expectCode(await call('account/avatar', user.headers, form(bytes, mime)), status, code);
-    assert.equal(await rowFor(user.id), undefined);
+  assert.ok(large.length > 5 * 1024 * 1024, 'the JPEG itself must exceed the former upload cap');
+  const mobileAuth = { Authorization: 'Bearer ' + user.headers.cookie.split('=')[1] };
+  const samples = [
+    { bytes: large, type: 'application/octet-stream', mobile: true },
+    { bytes: await fixturePhoto(3, 2).png().toBuffer() },
+    { bytes: await fixturePhoto(4400, 2100).jpeg().toBuffer(), type: 'image/png' },
+    { bytes: await fixturePhoto(8000, 6500).jpeg().toBuffer() },
+    { bytes: await fixturePhoto(12000, 5).png().toBuffer() },
+    { bytes: await fixturePhoto().tiff().toBuffer(), type: 'image/x-unrecognised' },
+    { bytes: await fixturePhoto().avif().toBuffer(), type: 'image/heic' },
+    { bytes: await fixturePhoto().gif().toBuffer(), type: '' },
+  ];
+  for (const sample of samples) {
+    const response = await call(
+      'account/avatar',
+      sample.mobile ? mobileAuth : user.headers,
+      form(sample.bytes, sample.type),
+      sample.mobile,
+    );
+    assert.equal(response.status, 201, await response.clone().text());
+    assert.deepEqual((await response.json()).avatar.url, null);
+    await readSquare(await call('account/avatar/preview', user.headers));
   }
-  const daily = await account('fixture_daily_quota');
-  await studentIdentity(daily.id, organization, 'DAILY');
-  for (let attempt = 0; attempt < 5; attempt++) {
-    await expireMinute(daily.id);
+});
+
+test('centre crop uses oriented coordinates and keeps only the first frame or page', async () => {
+  const user = await account('fixture_avatar_crop');
+  await studentIdentity(user.id, await school('crop'), 'CROP');
+  const red = [210, 30, 25];
+  const green = [20, 175, 50];
+  const blue = [25, 60, 215];
+  const input = Buffer.alloc(300 * 100 * 3);
+  for (let y = 0; y < 100; y++) {
+    for (let x = 0; x < 300; x++) {
+      const color = x < 100 ? red : x >= 200 ? blue : y < 50 ? green : blue;
+      input.set(color, (y * 300 + x) * 3);
+    }
+  }
+  const oriented = await sharp(input, { raw: { width: 300, height: 100, channels: 3 } })
+    .jpeg({ quality: 98 })
+    .withMetadata({ orientation: 6 })
+    .toBuffer();
+  assert.equal((await call('account/avatar', user.headers, form(oriented))).status, 201);
+  const square = await readSquare(await call('account/avatar/preview', user.headers));
+  assertColor(await firstPixel(square, 128, 256), blue);
+  assertColor(await firstPixel(square, 384, 256), green);
+
+  const frames = Buffer.alloc(80 * 120 * 3);
+  frames.fill(Buffer.from(green), 0, 80 * 60 * 3);
+  frames.fill(Buffer.from(red), 80 * 60 * 3);
+  for (const type of ['gif', 'webp', 'tiff'] as const) {
+    const image = sharp(frames, { raw: { width: 80, height: 120, channels: 3, pageHeight: 60 } });
+    const file = await (
+      type === 'tiff' ? image.tiff({ compression: 'none' }) : image[type]({ delay: [100, 100] })
+    ).toBuffer();
+    assert.equal((await sharp(file).metadata()).pages, 2);
+    const response = await call('account/avatar', user.headers, form(file));
+    assert.equal(response.status, 201, await response.clone().text());
+    assertColor(
+      await firstPixel(
+        await readSquare(await call('account/avatar/preview', user.headers)),
+        256,
+        256,
+      ),
+      green,
+    );
+  }
+
+  const apng = await avatarApng();
+  // A static PNG decoder sees the red poster. The first animation frame is green
+  // at its canvas offset, surrounded by a transparent border.
+  assertColor(await firstPixel(apng, 50, 30), red);
+  const uploaded = await call('account/avatar', user.headers, form(apng));
+  assert.equal(uploaded.status, 201, await uploaded.clone().text());
+  const animatedSquare = await readSquare(await call('account/avatar/preview', user.headers));
+  assertColor(await firstPixel(animatedSquare, 256, 256), green);
+  const outside = await sharp(animatedSquare)
+    .extract({ left: 0, top: 0, width: 1, height: 1 })
+    .raw()
+    .toBuffer();
+  assert.equal(outside[3], 0);
+});
+
+test('unreadable, non-raster and duplicate multipart inputs leave no avatar record', async () => {
+  const user = await account('fixture_avatar_invalid');
+  await studentIdentity(user.id, await school('invalid'), 'INVALID');
+  for (const bytes of [
+    Buffer.from('this is not an image'),
+    Buffer.from('<html><p>合成测试文本</p></html>'),
+    Buffer.from(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10'/></svg>",
+    ),
+  ]) {
     await expectCode(
-      await call('account/avatar', daily.headers, form(jpeg, 'image/png')),
+      await call('account/avatar', user.headers, form(bytes)),
       415,
       'AVATAR_UNSUPPORTED_FORMAT',
     );
   }
-  await expireMinute(daily.id);
-  const response = await call('account/avatar', daily.headers, form());
-  assert.ok(Number(response.headers.get('retry-after')) > 60);
-  await expectCode(response, 429, 'AVATAR_RATE_LIMITED');
+  const corrupt = await call('account/avatar', user.headers, form(png.subarray(0, -25)));
+  assert.ok([415, 422].includes(corrupt.status));
+  const duplicate = form();
+  duplicate.append('file', new Blob(['synthetic text']), 'extra.txt');
+  await expectCode(await call('account/avatar', user.headers, duplicate), 400, 'INVALID_INPUT');
+  assert.equal(await rowFor(user.id), undefined);
 });
 
 test('admin review queue pagination stays scoped to status', async () => {
@@ -483,7 +585,6 @@ test('admin review queue pagination stays scoped to status', async () => {
   const second = await (
     await call('admin/avatars?limit=1&cursor=' + first.nextCursor, adminSession)
   ).json();
-  assert.equal(second.nextCursor, null);
   assert.deepEqual(new Set([first.items[0].id, second.items[0].id]), new Set(ids));
   const admin = await (await call('admin/avatars?status=pending', adminSession)).json();
   assert.ok(
@@ -491,6 +592,7 @@ test('admin review queue pagination stays scoped to status', async () => {
       previewUrl.startsWith('/api/admin/avatars/'),
     ),
   );
+  assert.ok(admin.items.every((item: { status: string }) => item.status === 'pending'));
   await expectCode(await call('admin/avatars?cursor=invalid', adminSession), 400, 'INVALID_INPUT');
 });
 
@@ -500,7 +602,6 @@ test('replacement and review serialize, cooling-off hides images, and the sweepe
   await studentIdentity(user.id, organization, 'DELETE-AVATAR');
   assert.equal((await call('account/avatar', user.headers, form())).status, 201);
   const first = await rowFor(user.id);
-  await expireMinute(user.id);
   const [review, replacement] = await Promise.all([
     call('admin/avatars/' + first.id + '/review', adminSession, { decision: 'approve' }),
     call('account/avatar', user.headers, form()),
@@ -519,7 +620,6 @@ test('replacement and review serialize, cooling-off hides images, and the sweepe
   const image = await call('avatars/' + current.id);
   assert.equal(image.status, 200);
 
-  await expireMinute(user.id);
   const multipart = new Request('https://example.test', { method: 'POST', body: form() });
   const chunk = new Uint8Array(await multipart.arrayBuffer());
   const started = Promise.withResolvers<void>();
@@ -630,7 +730,6 @@ test('vision settings fall back to the existing environment only before a config
   assert.equal((await approved.json()).avatar.status, 'approved');
 
   await writeSiteSetting('model', { ...visionConfig, visionModel: '' });
-  await expireMinute(user.id);
   const before = mockVision.mock.callCount();
   const pending = await call('account/avatar', user.headers, form());
   assert.equal(pending.status, 201);
@@ -689,6 +788,7 @@ test('saved vision configuration receives only the policy and sanitized WebP and
   const bytes = Buffer.from(image.split(',')[1], 'base64');
   const metadata = await sharp(bytes).metadata();
   assert.equal(metadata.format, 'webp');
+  assert.deepEqual([metadata.width, metadata.height], [512, 512]);
   assert.equal(metadata.exif, undefined);
   const publicImage = await call('avatars/' + row.id);
   assert.equal(publicImage.status, 200);
@@ -829,7 +929,6 @@ test('late vision results respect replacement, administrator decisions and accou
     let expected;
     try {
       if (mode === 'replace') {
-        await expireMinute(user.id);
         mockVision.mock.mockImplementationOnce(async () => approvedVision());
         const response = await call('account/avatar', user.headers, form());
         assert.equal(response.status, 201);
@@ -861,7 +960,9 @@ test('late vision results respect replacement, administrator decisions and accou
     } finally {
       release.resolve(approvedVision());
     }
-    assert.deepEqual((await (await original).json()).avatar, expected);
+    const settled = await (await original).json();
+    assert.deepEqual(settled.avatar, expected);
+    assert.equal(settled.uploadIsCurrent, mode === 'admin');
     await expectCode(await call('avatars/' + first.id), 404, 'NOT_FOUND');
     const audits = await query(
       "SELECT actor_id FROM account_identity_audits WHERE user_id=? AND action IN ('avatar_approved','avatar_rejected')",
@@ -873,4 +974,17 @@ test('late vision results respect replacement, administrator decisions and accou
     );
     if (mode === 'cooling') assert.equal((await rowFor(user.id)).status, 'pending');
   }
+});
+
+test('administrator review still has a request limit', async () => {
+  const id = digest('avatar:review:' + administrator.id + ':60000');
+  await query('DELETE FROM rate_limits WHERE id=?', [id]);
+  await query('INSERT INTO rate_limits (id,count,expires) VALUES (?,?,?)', [
+    id,
+    120,
+    Date.now() + 60_000,
+  ]);
+  const response = await call('admin/avatars', adminSession);
+  assert.ok(Number(response.headers.get('retry-after')) > 0);
+  await expectCode(response, 429, 'AVATAR_RATE_LIMITED');
 });

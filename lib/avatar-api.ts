@@ -53,12 +53,16 @@ function selfAvatar(row?: Row) {
   };
 }
 
-export async function ownAvatar(userId: string) {
+async function ownAvatarRow(userId: string) {
   const [row] = await query(
     `SELECT a.* ${avatarAccounts} WHERE a.user_id=? AND ${activeAvatarAccount}`,
     [userId],
   );
-  return selfAvatar(row);
+  return row;
+}
+
+export async function ownAvatar(userId: string) {
+  return selfAvatar(await ownAvatarRow(userId));
 }
 
 async function avatarResponse(fn: () => Promise<Response>) {
@@ -111,11 +115,6 @@ async function canUpload(request: Request, userId: string, lock = false) {
 
 async function upload(request: Request, userId: string) {
   await canUpload(request, userId);
-  const throttled = await limit('upload:' + userId, [
-    [1, minute],
-    [5, 24 * 60 * minute],
-  ]);
-  if (throttled) return throttled;
   const { data, info } = await avatarImage(request);
   const id = randomUUID();
   const name = randomUUID() + '.webp';
@@ -150,7 +149,8 @@ async function upload(request: Request, userId: string) {
   const result = await moderateAvatar(data);
   if (result)
     await applyReview(id, result, { id: 'avatar-vision', name: '视觉模型', source: 'vision' });
-  return accountJson({ avatar: await ownAvatar(userId) }, 201);
+  const current = await ownAvatarRow(userId);
+  return accountJson({ avatar: selfAvatar(current), uploadIsCurrent: current?.id === id }, 201);
 }
 
 async function picture(request: Request, where: string, id: string, published = false) {
@@ -194,6 +194,9 @@ export function servePublicAvatar(request: Request, parts: string[]) {
 
 export function handleOwnAvatar(request: Request, parts: string[], userId: string) {
   return avatarResponse(async () => {
+    // Bind later browser requests to the account whose dialog started them.
+    const expectedOwner = request.headers.get('x-zhiqi-avatar-owner');
+    if (expectedOwner !== null && expectedOwner !== userId) throw avatarForbidden();
     await requireAccountActive(userId);
     if (parts.length === 2 && request.method === 'GET')
       return accountJson({ avatar: await ownAvatar(userId) });
