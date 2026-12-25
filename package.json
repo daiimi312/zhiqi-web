@@ -48,5 +48,6 @@
     "@types/react-dom": "^19.2.0",
     "prettier": "^3.10.0",
     "typescript": "^5.9.3"
-  }
+  },
+  "license": "BSD-3-Clause"
 }
