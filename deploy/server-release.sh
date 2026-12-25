@@ -1,5 +1,5 @@
 #!/bin/bash
-# 安装路径 /usr/local/sbin/deploy-server-revision，文件和上级目录只能由 root 写入。
+# 安装路径 /usr/local/sbin/example-deploy-revision，文件和上级目录只能由 root 写入。
 # Git 用户只提交 SHA，安装依赖、检查和构建均降权为应用用户执行。
 # 命令失败、未定义变量或管道任一环节失败时都触发停止与回滚。
 set -euo pipefail
@@ -12,7 +12,7 @@ app=/opt/example-app
 # 维护步骤使用与应用一致的 Node.js 版本。
 node=/opt/node-v24.16.0-linux-x64/bin/node
 # 状态文件只保存发布进度和提交号。
-status=/var/lib/deploy-server/status.json
+status=/var/lib/example-deploy/status.json
 # 构建目录稍后独立创建，空值时清理函数不能删除任何目录。
 build=''
 # 切换前才分配构建备份目录，不备份用户数据。
@@ -27,7 +27,7 @@ revision=${1:-}
 
 # 锁覆盖检查、构建和切换，避免同时发布的两个终端互相移动目录。
 # 固定锁文件覆盖整次发布，多个终端不能同时替换构建目录。
-exec 9>/run/lock/deploy-server.lock
+exec 9>/run/lock/example-deploy.lock
 flock -n 9 || { printf '已有发布任务正在执行。\n' >&2; exit 1; }
 [[ "$(git --git-dir="$repo" rev-parse refs/heads/main)" = "$revision" ]] || { printf '只能发布远端 main 的最新提交。\n' >&2; exit 1; }
 [[ "$(git --git-dir="$repo" cat-file -t "$revision")" = commit ]]

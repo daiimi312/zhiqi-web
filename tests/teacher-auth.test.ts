@@ -81,7 +81,7 @@ test('education domains match full labels and the deadline preserves Beijing tim
     'a@dept.school.example',
   );
   for (const email of [
-    'user@example.com',
+    'a@example.com',
     'a@sub.gmail.com',
     'a@school.edu.cn.example',
     'a@notschool.example',
@@ -141,7 +141,7 @@ test('teacher application lifecycle, email ownership, review and separate mobile
       contact,
     };
   };
-  await assert.rejects(codeFor('user@example.com'), denied(400, /学校邮箱/));
+  await assert.rejects(codeFor('personal@example.com'), denied(400, /学校邮箱/));
   accepted = false;
   await assert.rejects(codeFor('send-fails@school.edu'), denied(502, /验证码发送失败/));
   const [failed] = await query('SELECT id FROM challenges WHERE contact_hash=?', [

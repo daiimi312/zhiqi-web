@@ -31,7 +31,7 @@
 
 ## 本地交付记录
 
-在集合版工作树的 `df21f1d` 基线上交付。接口见 [账号与比赛队伍接口](account-team-redesign-api.md)。`lib/account-schema.ts` 保存迁移定义；`lib/account-identity.ts`、`lib/account-teams.ts` 与 `lib/account-deletion.ts` 承载身份、组队和注销业务；`lib/account-api.ts` 与 `app/api` 接入 Web、移动端白名单和管理员路由；`instrumentation.ts` 接入启动清理。
+在脱敏后的当前源码基线上交付。接口见 [账号与比赛队伍接口](account-team-redesign-api.md)。`lib/account-schema.ts` 保存迁移定义；`lib/account-identity.ts`、`lib/account-teams.ts` 与 `lib/account-deletion.ts` 承载身份、组队和注销业务；`lib/account-api.ts` 与 `app/api` 接入 Web、移动端白名单和管理员路由；`instrumentation.ts` 接入启动清理。
 
 | 验证 | 本地结果 |
 | --- | --- |

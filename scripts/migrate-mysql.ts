@@ -90,9 +90,9 @@ try {
     console.log('Legacy database and uploads restored from encrypted backup');
   } else {
     // 仅此手动迁移脚本允许指定承接旧资料的账号，网站启动不会调用它。
-    const username = process.env.LEGACY_OWNER_USERNAME || 'exampleuser';
+    const username = process.env.LEGACY_OWNER_USERNAME || 'demo_owner';
     // 迁移邮箱按正常账号规则标准化。
-    const contact = normalizeEmail(process.env.LEGACY_OWNER_CONTACT || 'exampleuser@example.com');
+    const contact = normalizeEmail(process.env.LEGACY_OWNER_CONTACT || 'demo_owner@example.com');
     // 密码从维护环境读取，不写进源码或输出日志。
     const password = process.env.LEGACY_OWNER_PASSWORD || process.env.ACCESS_CODE;
     // 没有明确提供迁移密码时停止，不能生成默认凭据。

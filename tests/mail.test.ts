@@ -170,7 +170,7 @@ test('SMTP acceptance is distinct from inbox delivery and failures release conne
       assert.ok(!recorded.includes(secret));
     accepted = false;
     await assert.rejects(
-      sendVerificationEmail('user@example.com', '验证码 123456', process.env),
+      sendVerificationEmail('receiver@icloud.com', '验证码 123456', process.env),
       /未接受收件地址/,
     );
     assert.equal(closed, 10, 'Verify, accepted mail and rejected mail all close their connection');

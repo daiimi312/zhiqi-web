@@ -179,7 +179,7 @@ test('accounts, verification, sessions, encrypted storage and per-user ownership
         try {
           delete process.env.SMTP_URL;
           process.env.SMTP_PROVIDER = 'qq';
-          process.env.SMTP_USER = 'user@example.com';
+          process.env.SMTP_USER = 'test@example.com';
           process.env.SMTP_PASS = 'test-authorization';
           assert.equal((await deliveryConfigured()).email, true);
           const delivered = await auth('code', {

@@ -13,12 +13,12 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
     exec /usr/bin/git-receive-pack /srv/git/example-app.git ;;
   "zhiqi-status")
     # 状态查询只输出发布状态文件，不读取环境配置或业务资料。
-    exec /usr/bin/cat /var/lib/deploy-server/status.json ;;
+    exec /usr/bin/cat /var/lib/example-deploy/status.json ;;
   *)
     # 发布参数只能是完整提交 SHA，禁止附带其他命令或路径。
-    if [[ "${SSH_ORIGINAL_COMMAND:-}" =~ ^deploy-server\ ([a-f0-9]{40})$ ]]; then
+    if [[ "${SSH_ORIGINAL_COMMAND:-}" =~ ^example-deploy\ ([a-f0-9]{40})$ ]]; then
       # 仅调用管理员安装的固定发布入口，不能任意提升权限。
-      exec /usr/bin/sudo -n /usr/local/sbin/deploy-server-revision "${BASH_REMATCH[1]}"
+      exec /usr/bin/sudo -n /usr/local/sbin/example-deploy-revision "${BASH_REMATCH[1]}"
     fi
     # 其他命令统一拒绝，并将说明写到错误输出。
     printf 'This key only supports the project Git repository and release commands.\n' >&2

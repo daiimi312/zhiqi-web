@@ -20,7 +20,7 @@ if (!/^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.tes
 // 接受协议必须由部署者单独确认，代码本身不替部署者作出同意决定。
 if (process.env.ACME_AGREE_TOS !== '1') throw new Error('签发前需要同意证书服务协议');
 // ACME 账户与公开验证信息独立保存，不混入网站账号或通知资料。
-const state = process.env.ACME_STATE_DIR || '/var/lib/zhiqi-acme';
+const state = process.env.ACME_STATE_DIR || '/var/lib/example-acme';
 // 证书放在系统标准 TLS 目录，便于 SELinux 按证书类型管理访问。
 const certificates = process.env.ACME_CERT_DIR || '/etc/pki/tls/zhiqi';
 // 在另一台维护电脑完成签发时只保存文件，由部署步骤通过 SSH 安装到服务器。

@@ -141,8 +141,8 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
     );
   const form = (overrides: Record<string, unknown> = {}) => ({
     provider: 'qq',
-    from: 'user@example.com',
-    user: 'user@example.com',
+    from: 'sender@qq.com',
+    user: 'sender@qq.com',
     host: '',
     port: '465',
     authType: 'password',
@@ -406,8 +406,8 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
       async () => {
         const switched = form({
           provider: '163',
-          from: 'user@example.com',
-          user: 'user@example.com',
+          from: 'sender@163.com',
+          user: 'sender@163.com',
           password: '',
         });
         await assert.rejects(
@@ -473,8 +473,8 @@ test('fresh deployment, password-only owner and administrator-controlled sender 
           'PUT',
           form({
             provider: '163',
-            from: 'user@example.com',
-            user: 'user@example.com',
+            from: 'sender@163.com',
+            user: 'sender@163.com',
             password: '163-authorization-test',
           }),
         );
