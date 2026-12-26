@@ -20,8 +20,6 @@
     "deploy": "node scripts/deploy.mjs",
     "deploy:status": "node scripts/deploy.mjs --status",
     "runtime:check": "node scripts/prepare-runtime.mjs",
-    "miniprogram:check": "npm --prefix miniprogram run check",
-    "miniprogram:connect": "npm --prefix miniprogram run connect",
     "reminders:run": "node --experimental-strip-types scripts/remind.mjs"
   },
   "dependencies": {
